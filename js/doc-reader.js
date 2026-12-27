@@ -19,7 +19,10 @@ window.SanjivoReader = (function () {
       s.src = src;
       s.async = true;
       s.onload = () => resolve();
-      s.onerror = () => reject(new Error("Could not load " + key));
+      s.onerror = () => {
+        delete loaded[key];
+        reject(new Error("Could not load " + key));
+      };
       document.head.appendChild(s);
     });
     return loaded[key];
@@ -103,16 +106,28 @@ window.SanjivoReader = (function () {
     });
   }
 
+  function localDateToday() {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  }
+
   function extractDate(text) {
     const iso = text.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
     if (iso) return iso[1];
     const dmy = text.match(/\b(\d{1,2})[\/\-](\d{1,2})[\/\-](20\d{2})\b/);
     if (dmy) {
-      const dd = dmy[1].padStart(2, "0");
-      const mm = dmy[2].padStart(2, "0");
-      return `${dmy[3]}-${mm}-${dd}`;
+      const ddNum = Number(dmy[1]);
+      const mmNum = Number(dmy[2]);
+      if (ddNum >= 1 && ddNum <= 31 && mmNum >= 1 && mmNum <= 12) {
+        const dd = String(ddNum).padStart(2, "0");
+        const mm = String(mmNum).padStart(2, "0");
+        return `${dmy[3]}-${mm}-${dd}`;
+      }
     }
-    return new Date().toISOString().slice(0, 10);
+    return localDateToday();
   }
 
   function parseHealthText(mode, raw) {
@@ -121,22 +136,40 @@ window.SanjivoReader = (function () {
     const lower = text.toLowerCase();
 
     if (mode === "bp") {
-      const bpMatch = text.match(/(?:bp|blood pressure|sys|mmhg)?\D{0,10}(\d{2,3})\s*[\/\\]\s*(\d{2,3})/i);
-      const pulseMatch = text.match(/(?:pulse|hr|bpm|pr)\D{0,8}(\d{2,3})/i);
+      // Skip date strings like 26/12/2026 so they are never mistaken for blood pressure readings
+      const textNoDates = text
+        .replace(/\b20\d{2}[\/\-]\d{1,2}[\/\-]\d{1,2}\b/g, " ")
+        .replace(/\b\d{1,2}[\/\-]\d{1,2}[\/\-]20\d{2}\b/g, " ");
+      let sys = "";
+      let dia = "";
+      const bpRe = /(?:bp|blood pressure|sys|mmhg)?\D{0,10}(\d{2,3})\s*[\/\\]\s*(\d{2,3})(?!\s*[\/\-]\s*\d{2,4})/gi;
+      let bm;
+      while ((bm = bpRe.exec(textNoDates)) !== null) {
+        const s = Number(bm[1]);
+        const d = Number(bm[2]);
+        if (s >= 60 && s <= 260 && d >= 30 && d <= 160 && s > d) {
+          sys = s;
+          dia = d;
+          break;
+        }
+      }
+      const pulseMatch = textNoDates.match(/(?:pulse|hr|bpm|pr)\D{0,8}(\d{2,3})/i);
+      const pulseVal = pulseMatch ? Number(pulseMatch[1]) : 72;
       const ctx = /\b(evening|night|pm)\b/i.test(text) ? "Evening" : "Morning";
       return {
-        sys: bpMatch ? Number(bpMatch[1]) : "",
-        dia: bpMatch ? Number(bpMatch[2]) : "",
-        pulse: pulseMatch ? Number(pulseMatch[1]) : 72,
+        sys,
+        dia,
+        pulse: (pulseVal >= 30 && pulseVal <= 220) ? pulseVal : 72,
         ctx
       };
     }
 
     if (mode === "sugar") {
       const mgMatch = text.match(/(\d{2,3})\s*(?:mg\/?dl|mg\s*dl)/i) || text.match(/(?:sugar|glucose|rbs|fbs|ppbs|bg)\D{0,10}(\d{2,3})/i);
+      const rawVal = mgMatch ? Number(mgMatch[1]) : NaN;
       const ctx = /\b(after|post|pp|meal|ppbs)\b/i.test(text) ? "After Meal" : "Fasting";
       return {
-        val: mgMatch ? Number(mgMatch[1]) : "",
+        val: (rawVal >= 20 && rawVal <= 700) ? rawVal : "",
         ctx
       };
     }
@@ -144,9 +177,11 @@ window.SanjivoReader = (function () {
     if (mode === "oximeter") {
       const spo2Match = text.match(/(?:spo2|o2|oxygen)\D{0,8}(\d{2,3})/i) || text.match(/\b(9\d|100)\s*%/);
       const pulseMatch = text.match(/(?:pulse|pr|bpm|hr)\D{0,8}(\d{2,3})/i);
+      const spo2Val = spo2Match ? Number(spo2Match[1]) : NaN;
+      const pulseVal = pulseMatch ? Number(pulseMatch[1]) : NaN;
       return {
-        spo2: spo2Match ? Number(spo2Match[1]) : "",
-        pulse: pulseMatch ? Number(pulseMatch[1]) : ""
+        spo2: (spo2Val >= 50 && spo2Val <= 100) ? spo2Val : "",
+        pulse: (pulseVal >= 30 && pulseVal <= 220) ? pulseVal : ""
       };
     }
 
@@ -157,7 +192,7 @@ window.SanjivoReader = (function () {
         { test: "HDL Cholesterol", re: /hdl(?:\s*cholesterol)?\D{0,14}(\d+(?:\.\d+)?)\s*(mg\/?dL)?/i, unit: "mg/dL" },
         { test: "TSH (Thyroid)", re: /\btsh\b\D{0,14}(\d+(?:\.\d+)?)\s*(mIU\/L|uIU\/mL)?/i, unit: "mIU/L" },
         { test: "Serum Creatinine", re: /creatinine\D{0,14}(\d+(?:\.\d+)?)\s*(mg\/?dL)?/i, unit: "mg/dL" },
-        { test: "Hemoglobin (CBC)", re: /h(?:ae)?moglobin|\bhb\b\D{0,14}(\d+(?:\.\d+)?)\s*(g\/?dL)?/i, unit: "g/dL" },
+        { test: "Hemoglobin (CBC)", re: /(?:h(?:a?e)?moglobin|\bhb\b)\D{0,14}(\d+(?:\.\d+)?)\s*(g\/?dL)?/i, unit: "g/dL" },
         { test: "Vitamin D", re: /vit(?:amin)?\s*d\D{0,14}(\d+(?:\.\d+)?)\s*(ng\/?mL)?/i, unit: "ng/mL" },
         { test: "Vitamin B12", re: /vit(?:amin)?\s*b12\D{0,14}(\d+(?:\.\d+)?)\s*(pg\/?mL)?/i, unit: "pg/mL" },
         { test: "Fasting Glucose", re: /(?:glucose|fbs|sugar)\D{0,14}(\d+(?:\.\d+)?)\s*(mg\/?dL)?/i, unit: "mg/dL" }
@@ -172,14 +207,14 @@ window.SanjivoReader = (function () {
     }
 
     if (mode === "rx") {
-      const docMatch = rawStr.match(/\b(Dr\.?\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)/);
+      const docMatch = rawStr.match(/\b(Dr\.?\s+[A-Z][a-z]+(?:\s+(?!Eye|Skin|Dental|Clinic|Hospital|Care|Heart|Centre|Center)[A-Z][a-z]+)?)/);
       const spec = /derm|skin|ointment|cream/i.test(lower) ? "Skin / Derm"
         : /eye|ophth|drops/i.test(lower) ? "Eye / ENT"
         : /dent|tooth/i.test(lower) ? "Dental"
         : /bp|cardio|telmisartan|amlodipine|sugar|metformin|diabet/i.test(lower) ? "BP & Sugar"
         : "General";
       const medMatch = text.match(/\b([A-Za-z][A-Za-z0-9\-]{2,22}\s+\d+(?:\.\d+)?\s*(?:mg|mcg|ml|g|%)(?:\s+(?:Tablet|Tab|Cap|Cream|Ointment|Drops|Syrup|Inhaler))?)\b/i)
-        || rawStr.match(/(?:tab\.?|rx:?|cap\.?)\s*([A-Za-z][A-Za-z0-9\-\s]{2,24})/i);
+        || rawStr.match(/(?:tab\.?|rx:?|cap\.?)[ \t]*([A-Za-z][A-Za-z0-9\- \t]{2,24})/i);
       const form = /cream|ointment/i.test(lower) ? "Cream"
         : /drop/i.test(lower) ? "Drops"
         : /syrup/i.test(lower) ? "Syrup"

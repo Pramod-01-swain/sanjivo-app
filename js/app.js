@@ -21,17 +21,33 @@ window.app = (function () {
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
-  function persist() { window.SanjivoStore.saveLocal(state); }
+  function localDateStr(dateObj) {
+    const d = dateObj || new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  }
+
+  let quotaWarned = false;
+  function persist() {
+    const ok = window.SanjivoStore.saveLocal(state);
+    if (!ok && !quotaWarned) {
+      quotaWarned = true;
+      toast("⚠️ Browser storage is full — export a JSON backup or remove large photos.");
+    }
+  }
 
   function toast(msg) {
     const el = document.getElementById("toast");
     el.textContent = msg;
     el.classList.remove("hidden");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.add("hidden"), 2800);
+    toastTimer = setTimeout(() => el.classList.add("hidden"), 3400);
   }
 
   function activeMember() { return state.members.find(m => m.id === state.activeMemberId) || state.members[0]; }
@@ -51,7 +67,7 @@ window.app = (function () {
 
   function srcBadge(src) {
     if (src === "device_ocr") return `<span class="badge badge-primary">📷 ${esc(t("deviceSnap"))}</span>`;
-    if (src === "csv") return `<span class="badge badge-accent">⌚ ${esc(t("csvImport"))}</span>`;
+    if (src === "csv" || src === "csv_import") return `<span class="badge badge-accent">⌚ ${esc(t("csvImport"))}</span>`;
     return `<span class="badge">✏️ ${esc(t("manual"))}</span>`;
   }
 
@@ -100,11 +116,24 @@ window.app = (function () {
   }
 
   function queueAlert(member, message) {
-    state.alertLog.unshift({ id: "al_" + Date.now(), text: message, ts: Date.now() });
+    const entry = { id: "al_" + Date.now(), text: message, ts: Date.now() };
+    state.alertLog.unshift(entry);
     state.alertLog = state.alertLog.slice(0, 12);
     persist();
     if (member && member.shareVitals) {
-      window.SanjivoStore.triggerTelegramAlert({ memberName: member.name, text: message, shareVitals: true });
+      window.SanjivoStore.triggerTelegramAlert({ memberName: member.name, text: message, shareVitals: true })
+        .then(res => {
+          if (res && res.sent) {
+            if (res.chatId) state.telegramChatLabel = `Connected! Chat ID: ${res.chatId}`;
+            entry.text = message + " (Telegram ✓)";
+            persist();
+          } else if (res && res.reason && !res.preview) {
+            entry.text = message + " (Telegram failed: " + res.reason + ")";
+            persist();
+          }
+          if (mainTab === "family") render();
+        })
+        .catch(() => {});
     }
   }
 
@@ -113,6 +142,56 @@ window.app = (function () {
     const reader = new FileReader();
     reader.onload = () => cb(reader.result, file.type || "image/jpeg");
     reader.readAsDataURL(file);
+  }
+
+  function compressImageDataUrl(dataUrl, maxDim, quality) {
+    return new Promise(resolve => {
+      const img = new Image();
+      img.onload = () => {
+        const w = img.naturalWidth || img.width;
+        const h = img.naturalHeight || img.height;
+        if (!w || !h || (w <= maxDim && h <= maxDim && dataUrl.length < 350000)) {
+          return resolve(dataUrl);
+        }
+        const scale = Math.min(1, maxDim / Math.max(w, h));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(w * scale));
+        canvas.height = Math.max(1, Math.round(h * scale));
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        try {
+          resolve(canvas.toDataURL("image/jpeg", quality || 0.78));
+        } catch (e) {
+          resolve(dataUrl);
+        }
+      };
+      img.onerror = () => resolve(dataUrl);
+      img.src = dataUrl;
+    });
+  }
+
+  function parseCsvLine(line) {
+    const out = [];
+    let cur = "";
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch === "," && !inQuotes) {
+        out.push(cur.trim());
+        cur = "";
+      } else {
+        cur += ch;
+      }
+    }
+    out.push(cur.trim());
+    return out;
   }
 
   /* ================= AUTH SCREEN TOGGLE ================= */
@@ -150,9 +229,21 @@ window.app = (function () {
     if (sb) sb.classList.toggle("btn-primary", !!state.seniorMode);
     const sync = document.getElementById("sync-badge");
     if (sync) {
-      const cloud = window.SanjivoStore.getMode() === "supabase";
-      sync.textContent = cloud ? "☁️ Supabase Synced" : "💾 Local Mode";
-      sync.className = "badge " + (cloud ? "badge-ok" : "badge-primary");
+      const cfg = window.SanjivoStore.getConfig();
+      if (cfg.syncState === "synced") {
+        sync.textContent = "☁️ Supabase Synced";
+        sync.className = "badge badge-ok";
+      } else if (cfg.syncState === "error") {
+        sync.textContent = "⚠️ Sync Error";
+        sync.className = "badge badge-bad";
+      } else if (cfg.syncState === "connected") {
+        sync.textContent = "☁️ Supabase Ready";
+        sync.className = "badge badge-primary";
+      } else {
+        sync.textContent = "💾 Local Mode";
+        sync.className = "badge badge-primary";
+      }
+      sync.title = cfg.lastSyncError || "";
     }
     document.getElementById("brand-tagline").textContent = t("tagline");
     document.getElementById("lbl-senior").textContent = t("seniorMode");
@@ -371,7 +462,7 @@ window.app = (function () {
         </div>
         <div class="muted">Rest calmly for 5 minutes and re-check if unsure. Follow your doctor's emergency advice.</div>
         <div class="row">
-          <button class="btn btn-sm btn-primary" onclick="app.sendAlertNow('${esc(issues.join(", "))}')">🤖 Send Telegram Alert</button>
+          <button class="btn btn-sm btn-primary" data-alert="${esc(issues.join(", "))}" onclick="app.sendAlertNow(this.dataset.alert)">🤖 Send Telegram Alert</button>
           <a class="btn btn-sm btn-wa" href="https://wa.me/?text=${waAlert}" target="_blank" rel="noopener noreferrer">💬 Share WhatsApp</a>
           <a class="btn btn-sm btn-call" href="tel:${esc(m.phone)}">📞 Call ${esc(m.name.split(" ")[0])}</a>
           <a class="btn btn-sm btn-danger" href="tel:108">🚑 ${esc(t("call108"))}</a>
@@ -589,7 +680,7 @@ window.app = (function () {
             ${m.labs.map(lb => `
               <div class="list-item">
                 <div class="row">
-                  ${lb.photo ? `<img src="${lb.photo}" class="photo-thumb" alt="${esc(lb.test)}" onclick="app.openImageModal('${lb.photo}','${esc(lb.test)}')" style="cursor:pointer"/>` : ""}
+                  ${lb.photo ? `<img src="${esc(lb.photo)}" class="photo-thumb" alt="${esc(lb.test)}" onclick="app.openImageModal(this.src,this.alt)" style="cursor:pointer"/>` : ""}
                   <div>
                     <strong>${esc(lb.test)}: ${esc(lb.value)} ${esc(lb.unit)}</strong>
                     <div class="muted">${esc(lb.date)}</div>
@@ -727,7 +818,7 @@ window.app = (function () {
                 return `
                   <div class="list-item" style="flex-direction:column;align-items:stretch">
                     <div class="row" style="align-items:flex-start">
-                      ${md.photo ? `<img src="${md.photo}" class="photo-thumb" alt="${esc(md.name)}" style="cursor:pointer" onclick="app.openImageModal('${md.photo}','${esc(md.name)}')"/>` : `<div class="photo-thumb" style="display:flex;align-items:center;justify-content:center;font-size:22px">💊</div>`}
+                      ${md.photo ? `<img src="${esc(md.photo)}" class="photo-thumb" alt="${esc(md.name)}" style="cursor:pointer" onclick="app.openImageModal(this.src,this.alt)"/>` : `<div class="photo-thumb" style="display:flex;align-items:center;justify-content:center;font-size:22px">💊</div>`}
                       <div style="flex:1;min-width:120px">
                         <strong>${esc(md.name)}</strong>
                         <div class="muted">${esc(md.form)} • ${esc(md.time)} • ${esc(md.freq)}</div>
@@ -771,7 +862,7 @@ window.app = (function () {
           <div class="muted">Instant Telegram ping on missed dose/low stock + 1-tap WhatsApp &amp; Call.</div>
         </div>
         <div class="row">
-          <button class="btn btn-sm btn-primary" onclick="app.sendAlertNow('Meds check for ${esc(m.name)}: ${takenCnt}/${myMeds.length} taken, ${missedCnt} missed, ${lowStockCnt} low stock')">🤖 Telegram Ping</button>
+          <button class="btn btn-sm btn-primary" data-alert="Meds check for ${esc(m.name)}: ${takenCnt}/${myMeds.length} taken, ${missedCnt} missed, ${lowStockCnt} low stock" onclick="app.sendAlertNow(this.dataset.alert)">🤖 Telegram Ping</button>
           <a class="btn btn-sm btn-wa" href="https://wa.me/?text=${caregiverMsg}" target="_blank" rel="noopener noreferrer">💬 Share WhatsApp</a>
           <a class="btn btn-sm btn-call" href="tel:${esc(m.phone)}">📞 Call</a>
         </div>
@@ -827,7 +918,7 @@ window.app = (function () {
             return `
               <div class="list-item">
                 <div class="row">
-                  ${v.photo ? `<img src="${v.photo}" class="photo-thumb" alt="${esc(v.title)}" style="cursor:pointer" onclick="app.openImageModal('${v.photo}','${esc(v.title)}')"/>` : ""}
+                  ${v.photo ? `<img src="${esc(v.photo)}" class="photo-thumb" alt="${esc(v.title)}" style="cursor:pointer" onclick="app.openImageModal(this.src,this.alt)"/>` : ""}
                   <div><strong>${esc(v.title)}</strong><div class="muted">Due: ${esc(v.due)}</div></div>
                 </div>
                 <div class="row">
@@ -980,8 +1071,29 @@ window.app = (function () {
 
       <div class="grid-2">
         <div class="panel stack-sm">
-          <h3 class="sub-title">💾 Backup, Export &amp; Sync (₹0)</h3>
-          <div class="muted">Signed in as <strong>${esc(authUser ? authUser.email || authUser.name : "Demo")}</strong>. Automatically syncs with Supabase when Netlify env vars are configured.</div>
+          <div class="row-between">
+            <h3 class="sub-title">☁️ Cloud Connection &amp; Backup (₹0)</h3>
+            <button class="btn btn-sm" onclick="app.checkSupabase()">☁️ Check Supabase</button>
+          </div>
+          <div class="muted">Signed in as <strong>${esc(authUser ? authUser.email || authUser.name : "Demo")}</strong> (${esc(authUser ? authUser.provider : "Local")}).</div>
+          ${(() => {
+            const cfg = window.SanjivoStore.getConfig();
+            const supaBadge = cfg.syncState === "synced"
+              ? `<span class="badge badge-ok">Supabase: Connected</span>`
+              : cfg.syncState === "error"
+                ? `<span class="badge badge-bad">Supabase: Error</span>`
+                : cfg.mode === "supabase"
+                  ? `<span class="badge badge-primary">Supabase: Keys Set</span>`
+                  : `<span class="badge">Supabase: Local Mode</span>`;
+            const gemBadge = cfg.hasGemini
+              ? `<span class="badge badge-ok">Gemini OCR: On</span>`
+              : `<span class="badge">Gemini OCR: Browser Reader</span>`;
+            const tgBadge = cfg.hasTelegram
+              ? `<span class="badge badge-ok">Telegram: Token Set${cfg.hasTelegramChatId ? " + Chat ID" : " (auto-detect)"}</span>`
+              : `<span class="badge">Telegram: Not Set</span>`;
+            const errNote = cfg.lastSyncError ? `<div class="muted" style="color:var(--danger)">${esc(cfg.lastSyncError)}</div>` : "";
+            return `<div class="row">${supaBadge}${gemBadge}${tgBadge}</div>${errNote}`;
+          })()}
           <div class="row">
             <button class="btn btn-primary btn-sm" onclick="app.exportJson()">⬇ Export Backup (JSON)</button>
             <button class="btn btn-sm" onclick="app.exportCsv()">⬇ Export Vitals (CSV)</button>
@@ -1023,12 +1135,12 @@ window.app = (function () {
       <div class="panel">
         <h3 style="margin:0 0 6px">Recent Blood Pressure</h3>
         <table><thead><tr><th>Date</th><th>BP</th><th>Pulse</th><th>Context</th><th>Source</th></tr></thead>
-        <tbody>${lbp.map(b => `<tr><td>${fmtDate(b.ts)}</td><td>${b.sys}/${b.dia}</td><td>${b.pulse}</td><td>${esc(b.ctx)}</td><td>${esc(b.src)}</td></tr>`).join("")}</tbody></table>
+        <tbody>${lbp.map(b => `<tr><td>${fmtDate(b.ts)}</td><td>${b.sys}/${b.dia}</td><td>${b.pulse}</td><td>${esc(b.ctx)}</td><td>${esc(b.src || "manual")}</td></tr>`).join("")}</tbody></table>
       </div>
       <div class="panel">
         <h3 style="margin:0 0 6px">Recent Blood Sugar</h3>
         <table><thead><tr><th>Date</th><th>mg/dL</th><th>Context</th><th>Source</th></tr></thead>
-        <tbody>${lsg.map(s => `<tr><td>${fmtDate(s.ts)}</td><td>${s.val}</td><td>${esc(s.ctx)}</td><td>${esc(s.src)}</td></tr>`).join("")}</tbody></table>
+        <tbody>${lsg.map(s => `<tr><td>${fmtDate(s.ts)}</td><td>${s.val}</td><td>${esc(s.ctx)}</td><td>${esc(s.src || "manual")}</td></tr>`).join("")}</tbody></table>
       </div>
       <div class="panel">
         <h3 style="margin:0 0 6px">Active Medicines (${myMeds.length})</h3>
@@ -1061,7 +1173,16 @@ window.app = (function () {
     init: async function () {
       render();
       await window.SanjivoStore.initCloudConfig();
-      if (authUser) applyThemeAndMode();
+      const cb = await window.SanjivoStore.handleAuthCallback();
+      if (cb.handled) {
+        if (cb.user) {
+          authUser = cb.user;
+          toast(`✨ Signed in as ${authUser.name}!`);
+        } else if (cb.error) {
+          toast("⚠️ Sign-in error: " + cb.error);
+        }
+      }
+      render();
     },
     /* Auth actions */
     loginWithGoogle: () => {
@@ -1080,14 +1201,16 @@ window.app = (function () {
       if (!email) return toast("Enter your Gmail/email address.");
       const res = await window.SanjivoStore.sendMagicLink(email);
       if (res.sent) {
-        toast("✨ Sign-in link sent to " + email + "!");
-      } else {
+        toast("✨ Sign-in link sent to " + email + "! Check your inbox & spam.");
+      } else if (res.localDemo) {
         const name = email.split("@")[0].replace(/[._-]/g, " ");
         const cleanName = name.charAt(0).toUpperCase() + name.slice(1);
         authUser = { name: cleanName || "Family", email, provider: "Email (Preview Mode)" };
         window.SanjivoStore.setSavedUser(authUser);
         render();
         toast("Signed in as " + authUser.name + " (Local Preview Mode)");
+      } else {
+        toast("⚠️ " + (res.error || "Could not send sign-in link. Check Supabase Email Auth settings."));
       }
     },
     enterDemoFamily: () => {
@@ -1096,9 +1219,9 @@ window.app = (function () {
       render();
       toast("🌿 Welcome to Sanjivo Demo Family!");
     },
-    signOut: () => {
+    signOut: async () => {
+      await window.SanjivoStore.signOut();
       authUser = null;
-      window.SanjivoStore.setSavedUser(null);
       render();
       toast("Signed out safely.");
     },
@@ -1139,7 +1262,7 @@ window.app = (function () {
       m.daily.mood = document.getElementById("hd-mood").value;
       m.daily.mealNote = document.getElementById("hd-meal").value.trim();
       m.daily.src = "manual";
-      persist(); window.SanjivoStore.pushMemberSnapshot(m); render(); toast("Daily check-in saved!");
+      persist(); window.SanjivoStore.pushMemberSnapshot(m, state.familyId).then(() => applyThemeAndMode()); render(); toast("Daily check-in saved!");
     },
     addBp: () => {
       const sys = parseInt(document.getElementById("bp-sys").value, 10);
@@ -1170,7 +1293,7 @@ window.app = (function () {
       m.goals.bpDia = parseInt(document.getElementById("lim-dia").value, 10) || 90;
       m.goals.fastingSugar = parseInt(document.getElementById("lim-fs").value, 10) || 126;
       m.goals.postMealSugar = parseInt(document.getElementById("lim-pm").value, 10) || 180;
-      persist(); render(); toast("Doctor limits updated!");
+      persist(); window.SanjivoStore.pushMemberSnapshot(m, state.familyId).then(() => applyThemeAndMode()); render(); toast("Doctor limits updated!");
     },
     saveVitals: () => {
       const m = activeMember();
@@ -1187,35 +1310,48 @@ window.app = (function () {
     markScreeningDone: id => {
       const sc = activeMember().screenings.find(x => x.id === id);
       if (!sc) return;
-      sc.last = new Date().toISOString().slice(0, 10); sc.status = "ok";
-      persist(); render(); toast(`${sc.name} marked done!`);
+      const nowD = new Date();
+      sc.last = localDateStr(nowD);
+      const next = new Date(nowD);
+      next.setMonth(next.getMonth() + (/dental|foot/i.test(sc.name) ? 6 : 12));
+      sc.due = localDateStr(next);
+      sc.status = "ok";
+      persist(); render(); toast(`${sc.name} marked done! Next due ${sc.due}`);
     },
     loadSampleOcr: kind => {
       if (kind === "bp") draftOcr = { kind: "bp", photo: window.SANJIVO_SAMPLES.bpPhoto, fields: { sys: 128, dia: 82, pulse: 72, ctx: "Morning" }, note: "Sample Omron BP reading ready — check numbers before saving." };
       else if (kind === "sugar") draftOcr = { kind: "sugar", photo: window.SANJIVO_SAMPLES.sugarPhoto, fields: { val: 114, ctx: "Fasting" }, note: "Sample Accu-Chek reading ready — check numbers before saving." };
       else if (kind === "oximeter") draftOcr = { kind: "oximeter", photo: window.SANJIVO_SAMPLES.oximeterPhoto, fields: { spo2: 98, pulse: 74 }, note: "Sample oximeter screen ready." };
       else if (kind === "lab") draftOcr = { kind: "lab", photo: window.SANJIVO_SAMPLES.labPhoto, fields: { test: "HbA1c", value: "6.7", unit: "%", date: "2026-12-26" }, note: "Sample lab OCR draft — verify exact value on report!" };
-      else if (kind === "rx") draftOcr = { kind: "rx", photo: window.SANJIVO_SAMPLES.rxPhoto, fields: { doctor: "Dr. Rao (Eye)", specialty: "Eye / ENT", medName: "Moxifloxacin Drops", freq: "2x daily • 7 days" }, note: "Sample Rx draft — never auto-scheduled until you confirm!" };
+      else if (kind === "rx") draftOcr = { kind: "rx", photo: window.SANJIVO_SAMPLES.rxPhoto, fields: { doctor: "Dr. Rao (Eye)", specialty: "Eye / ENT", medName: "Moxifloxacin Drops", form: "Drops", freq: "2x daily • 7 days" }, note: "Sample Rx draft — never auto-scheduled until you confirm!" };
       render();
     },
     snapDevice: async (kind, event) => {
-      const file = event.target.files && event.target.files[0];
+      const inputEl = event.target;
+      const file = inputEl.files && inputEl.files[0];
       if (!file) return;
-      const mime = file.type || "";
+      inputEl.value = "";
+      const mime = (file.type || "").toLowerCase();
       const name = (file.name || "").toLowerCase();
-      const isImgOrPdf = mime.startsWith("image/") || mime === "application/pdf" || /\.(jpg|jpeg|png|webp|pdf)$/i.test(name);
-      const dataUrl = isImgOrPdf ? await new Promise(resolve => fileToDataUrl(file, d => resolve(d))) : "";
+      const isImage = mime.startsWith("image/") || /\.(jpg|jpeg|png|webp|bmp|gif)$/i.test(name);
+      const isPdf = mime === "application/pdf" || name.endsWith(".pdf");
+      const isImgOrPdf = isImage || isPdf;
+      let dataUrl = isImgOrPdf ? await new Promise(resolve => fileToDataUrl(file, d => resolve(d))) : "";
+      if (isImage && dataUrl) {
+        dataUrl = await compressImageDataUrl(dataUrl, 1400, 0.8);
+      }
 
       toast("Reading " + file.name + "...");
 
       // 1) Try server Gemini OCR first (only active when hosted on Netlify with GEMINI_API_KEY set)
       if (isImgOrPdf && dataUrl) {
         const b64 = String(dataUrl).split(",")[1] || "";
-        const geminiRes = await window.SanjivoStore.triggerOcr(kind, b64, mime || (name.endsWith(".pdf") ? "application/pdf" : "image/jpeg"));
+        const sendMime = isPdf ? "application/pdf" : (dataUrl.match(/^data:([^;]+);/)?.[1] || mime || "image/jpeg");
+        const geminiRes = await window.SanjivoStore.triggerOcr(kind, b64, sendMime);
         if (geminiRes && !geminiRes.fallback && geminiRes.draft) {
           draftOcr = {
             kind,
-            photo: mime.startsWith("image/") ? dataUrl : "",
+            photo: isImage ? dataUrl : "",
             fields: geminiRes.draft,
             engine: geminiRes.engine || "Gemini OCR",
             rawText: "",
@@ -1233,7 +1369,7 @@ window.app = (function () {
           const out = await window.SanjivoReader.extractFromFile(file, kind, dataUrl, msg => toast(msg));
           draftOcr = {
             kind,
-            photo: out.previewDataUrl || (mime.startsWith("image/") ? dataUrl : ""),
+            photo: out.previewDataUrl || (isImage ? dataUrl : ""),
             fields: out.fields || {},
             engine: out.engine || "Local Browser Reader",
             rawText: out.text || "",
@@ -1253,12 +1389,12 @@ window.app = (function () {
         bp: { sys: "", dia: "", pulse: "", ctx: "Morning" },
         sugar: { val: "", ctx: "Fasting" },
         oximeter: { spo2: "", pulse: "" },
-        lab: { test: "", value: "", unit: "", date: new Date().toISOString().slice(0, 10) },
-        rx: { doctor: "", specialty: "General", medName: "", freq: "Daily • 7 days" }
+        lab: { test: "", value: "", unit: "", date: localDateStr() },
+        rx: { doctor: "", specialty: "General", medName: "", form: "Tablet", freq: "Daily • 7 days" }
       };
       draftOcr = {
         kind,
-        photo: mime.startsWith("image/") ? dataUrl : "",
+        photo: isImage ? dataUrl : "",
         fields: defaults[kind],
         engine: "Manual Fallback",
         rawText: "",
@@ -1278,16 +1414,20 @@ window.app = (function () {
         const ctx = document.getElementById("dr-ctx").value;
         if (!sys || !dia) return toast("Please enter Sys & Dia first.");
         m.bpLogs.push({ id: "bp_" + Date.now(), ts: Date.now(), sys, dia, pulse, ctx, note: "Device Snap confirmed", src: "device_ocr" });
+        if (sys >= m.goals.bpSys || dia >= m.goals.bpDia) queueAlert(m, `High BP ${sys}/${dia} logged for ${m.name}.`);
       } else if (draftOcr.kind === "sugar") {
         const val = parseInt(document.getElementById("dr-val").value, 10);
         const ctx = document.getElementById("dr-ctx").value;
         if (!val) return toast("Please enter Sugar value.");
         m.sugarLogs.push({ id: "sg_" + Date.now(), ts: Date.now(), val, ctx, note: "Device Snap confirmed", src: "device_ocr" });
+        const lim = ctx === "Fasting" ? m.goals.fastingSugar : m.goals.postMealSugar;
+        if (val >= lim || val < 70) queueAlert(m, `Sugar alert ${val} mg/dL (${ctx}) for ${m.name}.`);
       } else if (draftOcr.kind === "oximeter") {
         const spo2 = parseInt(document.getElementById("dr-spo2").value, 10);
         const pulse = parseInt(document.getElementById("dr-pulse").value, 10);
         if (!spo2) return toast("Enter SpO₂ value.");
         m.vitals.spo2 = spo2; m.vitals.pulse = pulse || m.vitals.pulse; m.vitals.src = "device_ocr";
+        if (spo2 < 95) queueAlert(m, `Low SpO₂ ${spo2}% logged for ${m.name}.`);
       } else if (draftOcr.kind === "lab") {
         const test = document.getElementById("dr-test").value.trim();
         const value = document.getElementById("dr-val").value.trim();
@@ -1301,22 +1441,46 @@ window.app = (function () {
         const name = document.getElementById("dr-med").value.trim();
         if (!name) return toast("Enter medicine name.");
         const rxId = "rx_" + Date.now();
-        state.prescriptions.push({ id: rxId, memberId: m.id, doctor, specialty, date: new Date().toISOString().slice(0, 10), status: "confirmed", photo: draftOcr.photo });
-        state.medicines.push({ id: "med_" + Date.now(), memberId: m.id, rxId, name, form: document.getElementById("dr-form").value, slot: document.getElementById("dr-slot").value, time: "8:00 AM", freq: document.getElementById("dr-freq").value, note: "From confirmed Rx", stock: 10, status: "pending", photo: draftOcr.photo, photoVerified: true });
+        state.prescriptions.push({ id: rxId, memberId: m.id, doctor, specialty, date: localDateStr(), status: "confirmed", photo: draftOcr.photo });
+        state.medicines.push({ id: "med_" + Date.now(), memberId: m.id, rxId, name, form: document.getElementById("dr-form").value || "Tablet", slot: document.getElementById("dr-slot").value, time: "8:00 AM", freq: document.getElementById("dr-freq").value, note: "From confirmed Rx", stock: 10, status: "pending", photo: draftOcr.photo, photoVerified: true });
       }
       draftOcr = null;
       persist(); render(); toast("Confirmed & saved!");
     },
     loadSampleCsv: () => { draftCsv = { rows: [{ date: "2026-12-26", steps: 6180, sleep: 7.4, pulse: 71, spo2: 98, weight: 71.2 }] }; render(); },
     uploadWatchCsv: event => {
-      const file = event.target.files && event.target.files[0];
+      const inputEl = event.target;
+      const file = inputEl.files && inputEl.files[0];
       if (!file) return;
+      inputEl.value = "";
       const reader = new FileReader();
       reader.onload = () => {
-        const lines = String(reader.result || "").trim().split(/\r?\n/).filter(Boolean);
+        const lines = String(reader.result || "").replace(/^\uFEFF/, "").trim().split(/\r?\n/).filter(Boolean);
         if (lines.length < 2) return toast("CSV needs a header row + data row.");
-        const headers = lines[0].split(",").map(h => h.trim().toLowerCase());
-        draftCsv = { rows: lines.slice(1).map(ln => { const vals = ln.split(",").map(v => v.trim()); const o = {}; headers.forEach((h, i) => o[h] = vals[i] || ""); return o; }) };
+        const rawHeaders = parseCsvLine(lines[0]).map(h => h.toLowerCase().trim());
+        const mapHeader = h => {
+          if (/date|day/.test(h)) return "date";
+          if (/step/.test(h)) return "steps";
+          if (/sleep/.test(h)) return "sleep";
+          if (/pulse|heart|hr\b|bpm/.test(h)) return "pulse";
+          if (/spo2|oxygen|o2/.test(h)) return "spo2";
+          if (/weight/.test(h)) return "weight";
+          return h;
+        };
+        const headers = rawHeaders.map(mapHeader);
+        draftCsv = {
+          rows: lines.slice(1).map(ln => {
+            const vals = parseCsvLine(ln);
+            const o = {};
+            headers.forEach((h, i) => {
+              const rawVal = vals[i] || "";
+              o[h] = (h === "steps" || h === "pulse" || h === "spo2" || h === "sleep" || h === "weight")
+                ? rawVal.replace(/,/g, "")
+                : rawVal;
+            });
+            return o;
+          })
+        };
         render();
       };
       reader.readAsText(file);
@@ -1327,7 +1491,7 @@ window.app = (function () {
       if (!draftCsv || !draftCsv.rows.length) return;
       const r = draftCsv.rows[draftCsv.rows.length - 1];
       const m = activeMember();
-      if (r.steps) { m.daily.steps = parseInt(r.steps, 10) || m.daily.steps; m.daily.src = "csv"; }
+      if (r.steps) { m.daily.steps = parseInt(String(r.steps).replace(/,/g, ""), 10) || m.daily.steps; m.daily.src = "csv"; }
       if (r.sleep) { m.daily.sleepHrs = parseFloat(r.sleep) || m.daily.sleepHrs; m.daily.src = "csv"; }
       if (r.pulse) { m.vitals.pulse = parseInt(r.pulse, 10) || m.vitals.pulse; m.vitals.src = "csv"; }
       if (r.spo2) { m.vitals.spo2 = parseInt(r.spo2, 10) || m.vitals.spo2; m.vitals.src = "csv"; }
@@ -1345,10 +1509,16 @@ window.app = (function () {
       persist(); render(); toast(`${md.name} marked ${status}`);
     },
     uploadMedPhoto: (id, event) => {
-      fileToDataUrl(event.target.files && event.target.files[0], dataUrl => {
+      const inputEl = event.target;
+      const file = inputEl.files && inputEl.files[0];
+      if (!file) return;
+      inputEl.value = "";
+      fileToDataUrl(file, async dataUrl => {
         const md = state.medicines.find(x => x.id === id);
         if (!md) return;
-        md.photo = dataUrl; md.photoVerified = true; persist(); render(); toast("Medicine photo attached!");
+        md.photo = await compressImageDataUrl(dataUrl, 900, 0.78);
+        md.photoVerified = true;
+        persist(); render(); toast("Medicine photo attached!");
       });
     },
     addManualMed: () => {
@@ -1370,10 +1540,15 @@ window.app = (function () {
       persist(); render(); toast("Pet task added!");
     },
     uploadVacPhoto: (id, event) => {
-      fileToDataUrl(event.target.files && event.target.files[0], dataUrl => {
+      const inputEl = event.target;
+      const file = inputEl.files && inputEl.files[0];
+      if (!file) return;
+      inputEl.value = "";
+      fileToDataUrl(file, async dataUrl => {
         const v = activePet().vaccines.find(x => x.id === id);
         if (!v) return;
-        v.photo = dataUrl; persist(); render(); toast("Vaccine card photo saved!");
+        v.photo = await compressImageDataUrl(dataUrl, 900, 0.78);
+        persist(); render(); toast("Vaccine card photo saved!");
       });
     },
     markVacDone: id => {
@@ -1382,7 +1557,7 @@ window.app = (function () {
       v.status = "ok"; persist(); render(); toast("Vaccine marked done!");
     },
     adjSupply: (id, delta) => { const s = activePet().supplies.find(x => x.id === id); if (!s) return; s.qty = Math.max(0, s.qty + delta); persist(); render(); },
-    markGroomToday: id => { const g = activePet().grooming.find(x => x.id === id); if (!g) return; g.last = new Date().toISOString().slice(0, 10); persist(); render(); toast("Grooming updated!"); },
+    markGroomToday: id => { const g = activePet().grooming.find(x => x.id === id); if (!g) return; g.last = localDateStr(); persist(); render(); toast("Grooming updated!"); },
     addPetWeight: () => { const v = parseFloat(document.getElementById("pw-val").value); if (!v) return toast("Enter weight in kg."); activePet().weights.push({ date: "Today", val: v }); persist(); render(); toast("Pet weight logged!"); },
     openAddPetModal: () => {
       document.getElementById("modal-card").innerHTML = `
@@ -1414,16 +1589,28 @@ window.app = (function () {
       state.pets.push({ id, name, type, breed: document.getElementById("np-breed").value.trim() || type, age: document.getElementById("np-age").value.trim() || "1 yr", vetName: document.getElementById("np-vet").value.trim() || "Family Vet", vetPhone: document.getElementById("np-phone").value.trim() || "9820011223", photo: avatar, tasks: [{ id: "tk_" + Date.now(), category: "Feeding", title: "Daily Meal", time: "8:00 AM", done: false, doneBy: "", doneAt: "" }], vaccines: [], supplies: [], grooming: [], weights: [{ date: "Today", val: 5.0 }] });
       state.activePetId = id; persist(); app.closeModal(); render(); toast(`${name} added!`);
     },
-    togglePrivacy: (id, key, val) => { const mem = state.members.find(x => x.id === id); if (!mem) return; mem[key] = !!val; persist(); window.SanjivoStore.pushMemberSnapshot(mem); render(); },
+    togglePrivacy: (id, key, val) => { const mem = state.members.find(x => x.id === id); if (!mem) return; mem[key] = !!val; persist(); window.SanjivoStore.pushMemberSnapshot(mem, state.familyId).then(() => applyThemeAndMode()); render(); },
     addMember: () => {
       const name = document.getElementById("fm-name").value.trim();
       if (!name) return toast("Enter family member name.");
-      state.members.push({ id: "m_" + Date.now(), name, role: document.getElementById("fm-role").value.trim() || "Family • Wellness", phone: document.getElementById("fm-phone").value.trim() || "108", heightCm: 165, shareVitals: true, hideMoodNotes: true, goals: { water: 8, steps: 6000, bpSys: 140, bpDia: 90, fastingSugar: 126, postMealSugar: 180 }, daily: { water: 0, steps: 0, sleepHrs: 7, mood: "Calm", mealNote: "", src: "manual" }, vitals: { spo2: 98, pulse: 72, temp: 98.4, weight: 65, src: "manual" }, weightHistory: [{ date: "Today", val: 65 }], bpLogs: [], sugarLogs: [], labs: [], screenings: [] });
-      persist(); render(); toast(`${name} added!`);
+      const mem = { id: "m_" + Date.now(), name, role: document.getElementById("fm-role").value.trim() || "Family • Wellness", phone: document.getElementById("fm-phone").value.trim() || "108", heightCm: 165, shareVitals: true, hideMoodNotes: true, goals: { water: 8, steps: 6000, bpSys: 140, bpDia: 90, fastingSugar: 126, postMealSugar: 180 }, daily: { water: 0, steps: 0, sleepHrs: 7, mood: "Calm", mealNote: "", src: "manual" }, vitals: { spo2: 98, pulse: 72, temp: 98.4, weight: 65, src: "manual" }, weightHistory: [{ date: "Today", val: 65 }], bpLogs: [], sugarLogs: [], labs: [], screenings: [] };
+      state.members.push(mem);
+      persist(); window.SanjivoStore.pushMemberSnapshot(mem, state.familyId).then(() => applyThemeAndMode()); render(); toast(`${name} added!`);
+    },
+    checkSupabase: async () => {
+      toast("Checking Supabase connection...");
+      const res = await window.SanjivoStore.testSupabaseConnection();
+      render();
+      if (res.ok) {
+        toast(`✅ Supabase connected! (${res.rowCount} sample row${res.rowCount === 1 ? "" : "s"} reachable)`);
+      } else {
+        toast("⚠️ " + res.reason);
+      }
     },
     sendAlertNow: async msg => {
       const m = activeMember();
-      state.alertLog.unshift({ id: "al_" + Date.now(), text: msg, ts: Date.now() });
+      const entry = { id: "al_" + Date.now(), text: msg, ts: Date.now() };
+      state.alertLog.unshift(entry);
       state.alertLog = state.alertLog.slice(0, 12);
       persist();
       if (!m.shareVitals) {
@@ -1432,6 +1619,9 @@ window.app = (function () {
       }
       const res = await window.SanjivoStore.triggerTelegramAlert({ memberName: m.name, text: msg, shareVitals: true });
       if (res && res.sent) {
+        if (res.chatId) state.telegramChatLabel = `Connected! Chat ID: ${res.chatId}`;
+        entry.text = msg + " (Telegram ✓)";
+        persist();
         toast(res.usedAutoChatId ? `✅ Telegram sent! (Chat ID: ${res.chatId})` : "✅ Telegram alert sent!");
       } else {
         toast("⚠️ " + ((res && res.reason) || "Telegram not configured yet — logged locally."));
@@ -1457,8 +1647,10 @@ window.app = (function () {
     exportJson: () => { window.SanjivoStore.exportJson(state); toast("JSON backup downloaded!"); },
     exportCsv: () => { window.SanjivoStore.exportVitalsCsv(state); toast("Vitals CSV downloaded!"); },
     importJson: event => {
-      const file = event.target.files && event.target.files[0];
+      const inputEl = event.target;
+      const file = inputEl.files && inputEl.files[0];
       if (!file) return;
+      inputEl.value = "";
       const reader = new FileReader();
       reader.onload = () => {
         try {
@@ -1469,7 +1661,16 @@ window.app = (function () {
       };
       reader.readAsText(file);
     },
-    resetDemoData: () => { state = window.createSeedState(); persist(); render(); toast("Demo data reset!"); },
+    resetDemoData: () => {
+      state = window.createSeedState();
+      draftOcr = null;
+      draftCsv = null;
+      rxFilter = "all";
+      quotaWarned = false;
+      persist();
+      render();
+      toast("Demo data reset!");
+    },
     openImageModal: (src, title) => {
       document.getElementById("modal-card").innerHTML = `<div class="stack-sm"><div class="row-between"><strong>${esc(title || "Preview")}</strong><button class="btn btn-sm" onclick="app.closeModal()">Close</button></div><img src="${src}" alt="${esc(title)}" style="width:100%;height:auto;border-radius:14px;border:1px solid var(--border)"/></div>`;
       document.getElementById("modal-root").classList.remove("hidden");
