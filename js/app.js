@@ -991,7 +991,10 @@ window.app = (function () {
         </div>
 
         <div class="panel stack-sm">
-          <h3 class="sub-title">🤖 Recent Alert Activity (Telegram Bot + ₹0 Combo)</h3>
+          <div class="row-between">
+            <h3 class="sub-title">🤖 Recent Alert Activity (Telegram Bot + ₹0 Combo)</h3>
+            <button class="btn btn-sm btn-primary" onclick="app.testTelegram()">🤖 Test Telegram</button>
+          </div>
           <div class="muted">${esc(state.telegramChatLabel)}</div>
           ${state.alertLog.slice(0, 4).map(a => `<div class="list-item"><span style="font-size:12.5px">${esc(a.text)}</span><span class="muted">${fmtDate(a.ts)}</span></div>`).join("")}
         </div>
@@ -1418,7 +1421,39 @@ window.app = (function () {
       state.members.push({ id: "m_" + Date.now(), name, role: document.getElementById("fm-role").value.trim() || "Family • Wellness", phone: document.getElementById("fm-phone").value.trim() || "108", heightCm: 165, shareVitals: true, hideMoodNotes: true, goals: { water: 8, steps: 6000, bpSys: 140, bpDia: 90, fastingSugar: 126, postMealSugar: 180 }, daily: { water: 0, steps: 0, sleepHrs: 7, mood: "Calm", mealNote: "", src: "manual" }, vitals: { spo2: 98, pulse: 72, temp: 98.4, weight: 65, src: "manual" }, weightHistory: [{ date: "Today", val: 65 }], bpLogs: [], sugarLogs: [], labs: [], screenings: [] });
       persist(); render(); toast(`${name} added!`);
     },
-    sendAlertNow: async msg => { queueAlert(activeMember(), msg); toast("🤖 Telegram alert queued (connect bot token in Netlify for live push)"); render(); },
+    sendAlertNow: async msg => {
+      const m = activeMember();
+      state.alertLog.unshift({ id: "al_" + Date.now(), text: msg, ts: Date.now() });
+      state.alertLog = state.alertLog.slice(0, 12);
+      persist();
+      if (!m.shareVitals) {
+        render();
+        return toast("Sharing is turned off for " + m.name + " (logged locally).");
+      }
+      const res = await window.SanjivoStore.triggerTelegramAlert({ memberName: m.name, text: msg, shareVitals: true });
+      if (res && res.sent) {
+        toast(res.usedAutoChatId ? `✅ Telegram sent! (Chat ID: ${res.chatId})` : "✅ Telegram alert sent!");
+      } else {
+        toast("⚠️ " + ((res && res.reason) || "Telegram not configured yet — logged locally."));
+      }
+      render();
+    },
+    testTelegram: async () => {
+      toast("Testing Telegram bot...");
+      const res = await window.SanjivoStore.triggerTelegramAlert({ action: "test", memberName: activeMember().name, shareVitals: true });
+      if (res && res.sent) {
+        state.telegramChatLabel = res.chatId ? `Connected! Chat ID: ${res.chatId}` : "Connected & verified!";
+        state.alertLog.unshift({ id: "al_" + Date.now(), text: `Test Telegram alert delivered${res.chatId ? " (Chat ID " + res.chatId + ")" : ""}.`, ts: Date.now() });
+        persist();
+        render();
+        toast(res.usedAutoChatId ? `✅ Working! Found Chat ID: ${res.chatId}` : "✅ Telegram test alert sent!");
+      } else {
+        state.alertLog.unshift({ id: "al_" + Date.now(), text: "Telegram test: " + ((res && res.reason) || "not configured yet."), ts: Date.now() });
+        persist();
+        render();
+        toast("⚠️ " + ((res && res.reason) || "Could not send Telegram test."));
+      }
+    },
     exportJson: () => { window.SanjivoStore.exportJson(state); toast("JSON backup downloaded!"); },
     exportCsv: () => { window.SanjivoStore.exportVitalsCsv(state); toast("Vitals CSV downloaded!"); },
     importJson: event => {

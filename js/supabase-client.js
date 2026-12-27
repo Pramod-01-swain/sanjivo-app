@@ -133,15 +133,20 @@ window.SanjivoStore = (function () {
 
   async function triggerTelegramAlert(payload) {
     try {
+      const host = (window.location && window.location.hostname) || "";
+      const proto = (window.location && window.location.protocol) || "";
+      if (proto === "file:" || host === "localhost" || host === "127.0.0.1") {
+        return { sent: false, preview: true, reason: "Local preview mode — live Telegram runs on Netlify." };
+      }
       const res = await fetch("/.netlify/functions/alert", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload)
       });
-      if (!res.ok) return { sent: false, preview: true };
+      if (!res.ok) return { sent: false, preview: true, reason: `Alert endpoint returned HTTP ${res.status}` };
       return await res.json();
     } catch (e) {
-      return { sent: false, preview: true };
+      return { sent: false, preview: true, reason: "Alert endpoint unreachable." };
     }
   }
 
