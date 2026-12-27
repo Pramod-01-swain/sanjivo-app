@@ -624,6 +624,17 @@ label.field-label { display: block; font-size: 12px; font-weight: 700; color: va
 .stack { display: flex; flex-direction: column; gap: 10px; }
 .stack-sm { display: flex; flex-direction: column; gap: 7px; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+label.row { flex-wrap: nowrap; align-items: center; justify-content: flex-start; gap: 8px; }
+input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  min-height: 18px;
+  flex: 0 0 18px;
+  margin: 0;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
 .row-between { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .muted { color: var(--muted); font-size: 12.5px; }
 .section-title { font-size: 16px; font-weight: 800; margin: 0 0 2px; }
@@ -634,7 +645,7 @@ label.field-label { display: block; font-size: 12px; font-weight: 700; color: va
 
 .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 14px; background: var(--card-solid); }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
-th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
 th { background: var(--card-soft); font-weight: 700; color: var(--muted); font-size: 12px; }
 tr:last-child td { border-bottom: 0; }
 
@@ -791,12 +802,13 @@ tr:last-child td { border-bottom: 0; }
     flex-wrap: nowrap;
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
+    scrollbar-width: thin;
     max-width: 100%;
-    padding-bottom: 2px;
+    padding: 0 22px 4px 0;
+    -webkit-mask-image: linear-gradient(to right, #000 88%, transparent 100%);
+    mask-image: linear-gradient(to right, #000 88%, transparent 100%);
   }
-  .chip-row::-webkit-scrollbar,
-  .subtabs::-webkit-scrollbar { display: none; }
+  .chip-row .btn { flex-shrink: 0; white-space: nowrap; }
   .chip {
     flex-shrink: 0;
     white-space: nowrap;
