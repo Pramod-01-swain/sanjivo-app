@@ -23,6 +23,12 @@ window.SanjivoStore = (function () {
 
   async function initCloudConfig() {
     try {
+      const host = (window.location && window.location.hostname) || "";
+      const proto = (window.location && window.location.protocol) || "";
+      if (proto === "file:" || host === "localhost" || host === "127.0.0.1") {
+        config.mode = "local";
+        return config;
+      }
       const res = await fetch("/.netlify/functions/config", { headers: { Accept: "application/json" } });
       if (!res.ok) return config;
       const data = await res.json();
