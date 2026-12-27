@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sanjivo — Family Health, Multi-Rx &amp; Pet Care</title>
+  <meta name="theme-color" content="#0f4c5c" />
+  <link rel="icon" type="image/jpeg" href="assets/sanjivo-icon.jpg" />
+  <link rel="apple-touch-icon" href="assets/sanjivo-icon.jpg" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-wrap">
+
+    <!-- Shared Brand Header -->
+    <header class="topbar no-print">
+      <div class="topbar-row">
+        <div class="brand">
+          <img src="assets/sanjivo-icon.jpg" alt="Sanjivo app icon" />
+          <div>
+            <div class="brand-name">Sanjivo</div>
+            <div id="brand-tagline" class="brand-sub">Calm Family Health, Multi-Rx &amp; Pet Care</div>
+          </div>
+        </div>
+
+        <div class="controls">
+          <span id="sync-badge" class="badge badge-primary">💾 Local Mode</span>
+          <select id="lang-select" class="compact-select" aria-label="Language selector" onchange="app.setLang(this.value)">
+            <option value="en">English</option>
+            <option value="hi">हिन्दी</option>
+            <option value="mr">मराठी</option>
+            <option value="ta">தமிழ்</option>
+            <option value="bn">বাংলা</option>
+          </select>
+          <button id="senior-btn" class="btn btn-sm" onclick="app.toggleSenior()">🔠 <span id="lbl-senior">Senior Mode</span></button>
+          <button class="btn btn-sm" onclick="app.toggleTheme()" title="Switch light or dark theme">🌓</button>
+          <button class="btn btn-sm btn-primary" onclick="app.speakStatus()">🔊 <span id="lbl-speak">Speak Status</span></button>
+          <button class="btn btn-sm" onclick="app.printDoctorPdf()">🖨️ <span id="lbl-pdf">Doctor PDF</span></button>
+        </div>
+      </div>
+
+      <div class="disclaimer-bar">
+        <span id="lbl-disclaimer">Tracks wellness, reminders &amp; pet care only — does not diagnose or replace a doctor or vet.</span>
+        <a href="tel:108" class="emergency-link">📞 <span id="lbl-call108">Call 108</span></a>
+      </div>
+    </header>
+
+    <!-- Primary 4-Section Navigation -->
+    <nav id="main-nav" class="main-nav no-print" aria-label="Main modules"></nav>
+
+    <!-- Dynamic Active Module Content -->
+    <main id="app-main"></main>
+
+    <!-- Dedicated Print-Only Doctor Visit Summary (Strictly Human Health + Meds, Zero Pet Info) -->
+    <section id="print-summary" class="print-only"></section>
+
+  </div>
+
+  <!-- Lightbox / Image Zoom Modal -->
+  <div id="modal-root" class="modal-backdrop hidden no-print" onclick="if(event.target===this) app.closeModal()">
+    <div id="modal-card" class="modal-card"></div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="toast hidden no-print"></div>
+
+  <script src="js/i18n.js"></script>
+  <script src="js/data.js"></script>
+  <script src="js/supabase-client.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

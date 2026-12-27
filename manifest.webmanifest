@@ -1,0 +1,17 @@
+{
+  "name": "Sanjivo — Family Health, Medicines & Pet Care",
+  "short_name": "Sanjivo",
+  "description": "Calm, trustworthy family health manager, multi-Rx medicine reminder, and real-life pet care tracker.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f4f8f8",
+  "theme_color": "#0f4c5c",
+  "icons": [
+    {
+      "src": "/assets/sanjivo-icon.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any maskable"
+    }
+  ]
+}
