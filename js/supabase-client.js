@@ -112,17 +112,22 @@ window.SanjivoStore = (function () {
     }
   }
 
-  async function triggerOcr(mode, imageBase64, mimeType) {
+  async function triggerOcr(mode, imageBase64, mimeType, textContent) {
     try {
+      const host = (window.location && window.location.hostname) || "";
+      const proto = (window.location && window.location.protocol) || "";
+      if (proto === "file:" || host === "localhost" || host === "127.0.0.1") {
+        return { fallback: true, reason: "Local preview mode — using free browser reader." };
+      }
       const res = await fetch("/.netlify/functions/ocr", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode, imageBase64, mimeType })
+        body: JSON.stringify({ mode, imageBase64, mimeType, textContent })
       });
-      if (!res.ok) return { fallback: true };
+      if (!res.ok) return { fallback: true, reason: `OCR endpoint returned HTTP ${res.status}` };
       return await res.json();
     } catch (e) {
-      return { fallback: true };
+      return { fallback: true, reason: "OCR endpoint unreachable — using free browser reader." };
     }
   }
 

@@ -296,7 +296,7 @@ window.app = (function () {
           <div><label class="field-label">Medicine Name</label><input id="dr-med" type="text" value="${esc(d.fields.medName)}"/></div>
         </div>
         <div class="form-grid-3" style="margin-top:8px">
-          <div><label class="field-label">Form</label><select id="dr-form"><option>Drops</option><option>Tablet</option><option>Cream</option><option>Syrup</option><option>Inhaler</option></select></div>
+          <div><label class="field-label">Form</label><select id="dr-form">${["Drops","Tablet","Cream","Syrup","Inhaler"].map(f => `<option ${d.fields.form===f?"selected":""}>${f}</option>`).join("")}</select></div>
           <div><label class="field-label">Slot</label><select id="dr-slot"><option>Morning</option><option>Afternoon</option><option>Night</option></select></div>
           <div><label class="field-label">Duration / Freq</label><input id="dr-freq" type="text" value="${esc(d.fields.freq)}"/></div>
         </div>`;
@@ -307,11 +307,13 @@ window.app = (function () {
           <div class="row">
             <strong>🔎 Draft Detected — Check &amp; Confirm Before Saving</strong>
             <span class="badge badge-warn">Human review required</span>
+            ${d.engine ? `<span class="badge badge-primary">${esc(d.engine)}</span>` : ""}
           </div>
-          ${d.photo ? `<button class="btn btn-sm" onclick="app.openImageModal(app.getDraftPhoto(), 'OCR Draft Preview')">🔍 Zoom Photo</button>` : ""}
+          ${d.photo ? `<button class="btn btn-sm" onclick="app.openImageModal(app.getDraftPhoto(), 'OCR Draft Preview')">🔍 Zoom Preview</button>` : ""}
         </div>
-        <div class="muted">${esc(d.note || "Verify every number/spelling against the real screen or paper before tapping Confirm.")}</div>
+        <div class="muted">${esc(d.note || "Verify every number/spelling against the real screen or document before tapping Confirm.")}</div>
         ${fieldsHtml}
+        ${d.rawText ? `<details style="font-size:12px;background:var(--card-solid);border:1px solid var(--border);border-radius:10px;padding:8px 10px"><summary style="cursor:pointer;font-weight:700;color:var(--primary)">View extracted text from file</summary><pre style="white-space:pre-wrap;margin:6px 0 0;font-family:monospace;max-height:140px;overflow:auto">${esc(d.rawText.slice(0, 1800))}</pre></details>` : ""}
         <div class="row">
           <button class="btn btn-success" onclick="app.confirmDraftOcr()">✓ ${esc(t("confirmSave"))}</button>
           <button class="btn" onclick="app.clearDraftOcr()">✕ ${esc(t("discard"))}</button>
@@ -441,11 +443,11 @@ window.app = (function () {
         <div class="panel tint-primary stack-sm">
           <div class="row-between">
             <div>
-              <h3 class="sub-title">📷 Snap Device Screen (Free Gemini OCR Draft) — Omron, Accu-Chek &amp; Any Brand</h3>
+              <h3 class="sub-title">📷 Read Device Screen / PDF / Doc (Works Free — No Key Needed!)</h3>
               <div class="muted">Snap a photo, check the numbers &amp; confirm — or use Manual Entry right below anytime.</div>
             </div>
             <div class="row">
-              <label class="btn btn-primary btn-sm">📷 Snap BP / Sugar <input type="file" accept="image/*" capture="environment" class="hidden" onchange="app.snapDevice('bp', event)"/></label>
+              <label class="btn btn-primary btn-sm">📷 Upload Image / PDF / Doc <input type="file" accept="image/*,application/pdf,.pdf,.docx,.txt,.csv" class="hidden" onchange="app.snapDevice('bp', event)"/></label>
               <button class="btn btn-sm" onclick="app.loadSampleOcr('bp')">✨ Sample BP Photo</button>
               <button class="btn btn-sm" onclick="app.loadSampleOcr('sugar')">✨ Sample Sugar Photo</button>
             </div>
@@ -532,7 +534,7 @@ window.app = (function () {
               <div class="muted">Works with any screen — Manual Home Vitals always stay open below.</div>
             </div>
             <div class="row">
-              <label class="btn btn-primary btn-sm">📷 Snap Screen <input type="file" accept="image/*" capture="environment" class="hidden" onchange="app.snapDevice('oximeter', event)"/></label>
+              <label class="btn btn-primary btn-sm">📷 Upload Image / PDF / Doc <input type="file" accept="image/*,application/pdf,.pdf,.docx,.txt,.csv" class="hidden" onchange="app.snapDevice('oximeter', event)"/></label>
               <button class="btn btn-sm" onclick="app.loadSampleOcr('oximeter')">✨ Sample Oximeter</button>
               <button class="btn btn-sm" onclick="app.loadSampleCsv()">⌚ Sample CSV</button>
             </div>
@@ -571,10 +573,10 @@ window.app = (function () {
           <div class="row-between">
             <div>
               <h3 class="sub-title">🧪 Lab Reports OCR (HbA1c, Lipid, KFT, TSH, CBC, Vit D/B12)</h3>
-              <div class="muted">AI drafts numbers only — mandatory Check &amp; Confirm before saving.</div>
+              <div class="muted">Reads Images, PDFs, DOCX &amp; TXT locally (or via Gemini if configured) — Check &amp; Confirm before saving.</div>
             </div>
             <div class="row">
-              <label class="btn btn-primary btn-sm">📷 Upload Lab Report <input type="file" accept="image/*" class="hidden" onchange="app.snapDevice('lab', event)"/></label>
+              <label class="btn btn-primary btn-sm">📄 Upload Lab (Image / PDF / DOCX) <input type="file" accept="image/*,application/pdf,.pdf,.docx,.txt,.csv" class="hidden" onchange="app.snapDevice('lab', event)"/></label>
               <button class="btn btn-sm" onclick="app.loadSampleOcr('lab')">✨ Try Sample Lab</button>
             </div>
           </div>
@@ -696,7 +698,7 @@ window.app = (function () {
             <div class="muted">Upload any Rx photo (AI draft → Check &amp; Confirm) or filter pillbox by doctor below.</div>
           </div>
           <div class="row">
-            <label class="btn btn-primary btn-sm">📷 Upload Rx Photo <input type="file" accept="image/*" class="hidden" onchange="app.snapDevice('rx', event)"/></label>
+            <label class="btn btn-primary btn-sm">📄 Upload Rx (Image / PDF / DOCX) <input type="file" accept="image/*,application/pdf,.pdf,.docx,.txt,.csv" class="hidden" onchange="app.snapDevice('rx', event)"/></label>
             <button class="btn btn-sm" onclick="app.loadSampleOcr('rx')">✨ Sample Eye Rx</button>
           </div>
         </div>
@@ -1193,27 +1195,73 @@ window.app = (function () {
       else if (kind === "rx") draftOcr = { kind: "rx", photo: window.SANJIVO_SAMPLES.rxPhoto, fields: { doctor: "Dr. Rao (Eye)", specialty: "Eye / ENT", medName: "Moxifloxacin Drops", freq: "2x daily • 7 days" }, note: "Sample Rx draft — never auto-scheduled until you confirm!" };
       render();
     },
-    snapDevice: (kind, event) => {
+    snapDevice: async (kind, event) => {
       const file = event.target.files && event.target.files[0];
       if (!file) return;
-      fileToDataUrl(file, async (dataUrl, mime) => {
-        toast("Reading photo...");
+      const mime = file.type || "";
+      const name = (file.name || "").toLowerCase();
+      const isImgOrPdf = mime.startsWith("image/") || mime === "application/pdf" || /\.(jpg|jpeg|png|webp|pdf)$/i.test(name);
+      const dataUrl = isImgOrPdf ? await new Promise(resolve => fileToDataUrl(file, d => resolve(d))) : "";
+
+      toast("Reading " + file.name + "...");
+
+      // 1) Try server Gemini OCR first (only active when hosted on Netlify with GEMINI_API_KEY set)
+      if (isImgOrPdf && dataUrl) {
         const b64 = String(dataUrl).split(",")[1] || "";
-        const res = await window.SanjivoStore.triggerOcr(kind, b64, mime);
-        if (res && !res.fallback && res.draft) {
-          draftOcr = { kind, photo: dataUrl, fields: res.draft, note: "Read via Gemini OCR — please verify carefully before saving." };
-        } else {
-          const defaults = {
-            bp: { sys: "", dia: "", pulse: "", ctx: "Morning" },
-            sugar: { val: "", ctx: "Fasting" },
-            oximeter: { spo2: "", pulse: "" },
-            lab: { test: "", value: "", unit: "", date: new Date().toISOString().slice(0, 10) },
-            rx: { doctor: "", specialty: "General", medName: "", freq: "Daily • 7 days" }
+        const geminiRes = await window.SanjivoStore.triggerOcr(kind, b64, mime || (name.endsWith(".pdf") ? "application/pdf" : "image/jpeg"));
+        if (geminiRes && !geminiRes.fallback && geminiRes.draft) {
+          draftOcr = {
+            kind,
+            photo: mime.startsWith("image/") ? dataUrl : "",
+            fields: geminiRes.draft,
+            engine: geminiRes.engine || "Gemini OCR",
+            rawText: "",
+            note: "Read via Gemini OCR — please verify every value before saving."
           };
-          draftOcr = { kind, photo: dataUrl, fields: defaults[kind], note: "Live OCR key not connected yet — zoom your photo & type values here, or use Manual Entry below." };
+          render();
+          toast("Draft ready! Please check & confirm.");
+          return;
         }
-        render();
-      });
+      }
+
+      // 2) Free Built-In Browser Reader (works with NO API key for Images, PDFs, DOCX, TXT!)
+      if (window.SanjivoReader && window.SanjivoReader.extractFromFile) {
+        try {
+          const out = await window.SanjivoReader.extractFromFile(file, kind, dataUrl, msg => toast(msg));
+          draftOcr = {
+            kind,
+            photo: out.previewDataUrl || (mime.startsWith("image/") ? dataUrl : ""),
+            fields: out.fields || {},
+            engine: out.engine || "Local Browser Reader",
+            rawText: out.text || "",
+            note: out.text
+              ? "Extracted privately in your browser (no API key needed). Please verify & edit before saving."
+              : "No readable text found in this file — zoom the preview and fill manually."
+          };
+          render();
+          toast("Extracted! Please check & confirm.");
+          return;
+        } catch (err) {
+          // Fall through cleanly to manual draft box
+        }
+      }
+
+      const defaults = {
+        bp: { sys: "", dia: "", pulse: "", ctx: "Morning" },
+        sugar: { val: "", ctx: "Fasting" },
+        oximeter: { spo2: "", pulse: "" },
+        lab: { test: "", value: "", unit: "", date: new Date().toISOString().slice(0, 10) },
+        rx: { doctor: "", specialty: "General", medName: "", freq: "Daily • 7 days" }
+      };
+      draftOcr = {
+        kind,
+        photo: mime.startsWith("image/") ? dataUrl : "",
+        fields: defaults[kind],
+        engine: "Manual Fallback",
+        rawText: "",
+        note: "Automatic reader couldn't read this file (check internet for OCR libraries or connect GEMINI_API_KEY). Type values below or use Manual Entry."
+      };
+      render();
     },
     getDraftPhoto: () => draftOcr ? draftOcr.photo : "",
     clearDraftOcr: () => { draftOcr = null; render(); },
