@@ -14,6 +14,7 @@ window.app = (function () {
   let draftCsv = null;         // { rows }
   let toastTimer = null;
   let authBooted = false;
+  let authResolved = false;
   let cloudReady = false;
   let serverFeatures = { hasGemini: false, hasTelegram: false };
 
@@ -49,31 +50,57 @@ window.app = (function () {
   }
 
   function showSignInFallback(standaloneUrl) {
+    const url = standaloneUrl || cloud.getStandaloneUrl();
     const bar = document.getElementById("signin-fallback-bar");
     const link = document.getElementById("standalone-signin-link");
-    if (link) link.href = standaloneUrl || cloud.getStandaloneUrl();
+    if (link) link.href = url;
     if (bar) bar.classList.remove("hidden");
+
+    const loginBar = document.getElementById("login-fallback-bar");
+    const loginLink = document.getElementById("standalone-signin-link-login");
+    if (loginLink) loginLink.href = url;
+    if (loginBar) loginBar.classList.remove("hidden");
   }
 
   function hideSignInFallback() {
     const bar = document.getElementById("signin-fallback-bar");
     if (bar) bar.classList.add("hidden");
+    const loginBar = document.getElementById("login-fallback-bar");
+    if (loginBar) loginBar.classList.add("hidden");
+  }
+
+  function showLoginError(msg) {
+    const el = document.getElementById("login-error");
+    if (!el) return;
+    if (!msg) {
+      el.textContent = "";
+      el.classList.add("hidden");
+    } else {
+      el.textContent = msg;
+      el.classList.remove("hidden");
+    }
   }
 
   async function requireSignIn() {
     if (currentUser) return currentUser;
+    showLoginError("");
     const res = await cloud.signInWithGoogle();
     if (res.ok && res.user) {
       hideSignInFallback();
+      showLoginError("");
       currentUser = res.user;
       toast(`Welcome, ${res.user.displayName || res.user.email || "Family"}!`);
       return res.user;
     }
     if (res.needsExternalBrowser) {
       showSignInFallback(res.standaloneUrl);
-      toast("Tap 'Open in Browser to Sign In' at the top to save your changes.");
+      const msg = "Tap 'Open in Browser' below if the Google sign-in popup was blocked.";
+      showLoginError(msg);
+      toast(msg);
     } else {
-      toast(res.message || "Sign-in cancelled.");
+      const msg = res.message || "Sign-in cancelled. Tap Continue with Google to try again.";
+      showLoginError(msg);
+      toast(msg);
     }
     return null;
   }
@@ -304,6 +331,31 @@ window.app = (function () {
     } else {
       document.documentElement.removeAttribute("data-theme");
     }
+    const authScreen = document.getElementById("auth-screen");
+    const appShell = document.getElementById("app-shell");
+    if (authScreen && appShell) {
+      if (currentUser) {
+        authScreen.classList.add("hidden");
+        appShell.classList.remove("hidden");
+      } else {
+        authScreen.classList.remove("hidden");
+        appShell.classList.add("hidden");
+      }
+    }
+    const loadingEl = document.getElementById("login-loading");
+    if (loadingEl) {
+      loadingEl.classList.toggle("hidden", authResolved);
+    }
+    const loginLang = document.getElementById("login-lang-select");
+    if (loginLang) loginLang.value = state.lang;
+    const loginTagline = document.getElementById("login-tagline");
+    if (loginTagline) loginTagline.textContent = t("tagline");
+    const loginQuote = document.getElementById("login-quote-text");
+    if (loginQuote && typeof window.getDailyQuote === "function") {
+      const q = window.getDailyQuote(quoteOffset);
+      loginQuote.textContent = `“${q.text}” — ${q.author}`;
+    }
+
     const sel = document.getElementById("lang-select");
     if (sel) sel.value = state.lang;
     const sb = document.getElementById("senior-btn");
@@ -1309,7 +1361,9 @@ window.app = (function () {
       if (!authBooted) {
         authBooted = true;
         cloud.onAuthChange(async user => {
+          authResolved = true;
           currentUser = user;
+          showLoginError("");
           if (!user) {
             if (unsubCloud) { unsubCloud(); unsubCloud = null; }
             cloudReady = false;
@@ -1331,6 +1385,7 @@ window.app = (function () {
     handleAuthButton: async () => {
       if (currentUser) {
         await cloud.signOut();
+        showLoginError("");
         toast("Signed out safely.");
       } else {
         await requireSignIn();
