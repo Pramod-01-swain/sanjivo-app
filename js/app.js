@@ -1,12 +1,14 @@
 window.app = (function () {
   let state = window.SanjivoStore.loadLocal();
+  let authUser = window.SanjivoStore.getSavedUser();
   let mainTab = "health";      // health | meds | pets | family
   let healthTab = "daily";     // daily | bp | vitals | labs
   let petTab = "daily";        // daily | vet | supplies | weight
   let bpRangeDays = 30;
   let rxFilter = "all";
+  let quoteOffset = 0;
   let draftOcr = null;         // { kind, fields, photo, note }
-  let draftCsv = null;         // { rows, summary }
+  let draftCsv = null;         // { rows }
   let toastTimer = null;
 
   function t(key) {
@@ -22,33 +24,29 @@ window.app = (function () {
       .replace(/"/g, "&quot;");
   }
 
-  function persist() {
-    window.SanjivoStore.saveLocal(state);
-  }
+  function persist() { window.SanjivoStore.saveLocal(state); }
 
   function toast(msg) {
     const el = document.getElementById("toast");
     el.textContent = msg;
     el.classList.remove("hidden");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.add("hidden"), 2600);
+    toastTimer = setTimeout(() => el.classList.add("hidden"), 2800);
   }
 
-  function activeMember() {
-    return state.members.find(m => m.id === state.activeMemberId) || state.members[0];
+  function activeMember() { return state.members.find(m => m.id === state.activeMemberId) || state.members[0]; }
+  function activePet() { return state.pets.find(p => p.id === state.activePetId) || state.pets[0]; }
+  function fmtDate(ts) { return new Date(ts).toLocaleDateString("en-IN", { day: "2-digit", month: "short" }); }
+  function fmtTimeNow() { return new Date().toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" }); }
+  function initials(name) {
+    return String(name || "?").trim().split(/\s+/).slice(0, 1).map(w => w[0] ? w[0].toUpperCase() : "?").join("");
   }
 
-  function activePet() {
-    return state.pets.find(p => p.id === state.activePetId) || state.pets[0];
-  }
-
-  function fmtDate(ts) {
-    const d = new Date(ts);
-    return d.toLocaleDateString("en-IN", { day: "2-digit", month: "short" });
-  }
-
-  function fmtTimeNow() {
-    return new Date().toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
+  function greetingText() {
+    const h = new Date().getHours();
+    if (h < 12) return "Good Morning";
+    if (h < 17) return "Good Afternoon";
+    return "Good Evening";
   }
 
   function srcBadge(src) {
@@ -87,6 +85,20 @@ window.app = (function () {
     return "Obese";
   }
 
+  function ringSvg(pct, color) {
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    const r = 22;
+    const c = 2 * Math.PI * r;
+    const off = c - (clamped / 100) * c;
+    return `
+      <svg width="56" height="56" viewBox="0 0 56 56" style="flex-shrink:0" aria-label="${clamped}% goal">
+        <circle cx="28" cy="28" r="${r}" fill="none" stroke="rgba(15,92,110,0.12)" stroke-width="6"></circle>
+        <circle cx="28" cy="28" r="${r}" fill="none" stroke="${color}" stroke-width="6" stroke-linecap="round"
+          stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}" transform="rotate(-90 28 28)"></circle>
+        <text x="28" y="33" text-anchor="middle" font-size="12" font-weight="800" fill="var(--fg)">${clamped}%</text>
+      </svg>`;
+  }
+
   function queueAlert(member, message) {
     state.alertLog.unshift({ id: "al_" + Date.now(), text: message, ts: Date.now() });
     state.alertLog = state.alertLog.slice(0, 12);
@@ -101,6 +113,28 @@ window.app = (function () {
     const reader = new FileReader();
     reader.onload = () => cb(reader.result, file.type || "image/jpeg");
     reader.readAsDataURL(file);
+  }
+
+  /* ================= AUTH SCREEN TOGGLE ================= */
+  function renderLoginScreen() {
+    const q = window.getDailyQuote(quoteOffset);
+    const qb = document.getElementById("login-quote-box");
+    if (qb) {
+      qb.innerHTML = `
+        <strong>🌿 Today's Health Quote</strong>
+        “${esc(q.text)}”
+        <div style="margin-top:4px;font-weight:700;color:var(--accent)">— ${esc(q.author)}</div>
+      `;
+    }
+    const loginEl = document.getElementById("login-screen");
+    const appEl = document.getElementById("app-shell");
+    if (authUser) {
+      loginEl.classList.add("hidden");
+      appEl.classList.remove("hidden");
+    } else {
+      loginEl.classList.remove("hidden");
+      appEl.classList.add("hidden");
+    }
   }
 
   function applyThemeAndMode() {
@@ -124,6 +158,8 @@ window.app = (function () {
     document.getElementById("lbl-senior").textContent = t("seniorMode");
     document.getElementById("lbl-speak").textContent = t("speakStatus");
     document.getElementById("lbl-pdf").textContent = t("printPdf");
+    const so = document.getElementById("lbl-signout");
+    if (so) so.textContent = t("signOut");
     document.getElementById("lbl-disclaimer").textContent = t("disclaimer");
     document.getElementById("lbl-call108").textContent = t("call108");
   }
@@ -143,13 +179,52 @@ window.app = (function () {
     `).join("");
   }
 
+  /* ================= TEMPLATE B HERO + DAILY QUOTE ================= */
+  function renderHeroStrip() {
+    const q = window.getDailyQuote(quoteOffset);
+    const m = activeMember();
+    const myMeds = state.medicines.filter(x => x.memberId === m.id);
+    const takenCnt = myMeds.filter(x => x.status === "taken").length;
+    const displayUser = authUser ? authUser.name : "Family";
+
+    const sectionPill = mainTab === "pets"
+      ? `🐾 ${state.pets.length} real pets tracked`
+      : `💊 ${takenCnt}/${myMeds.length} meds taken for ${esc(m.name.split(" ")[0])}`;
+
+    document.getElementById("hero-strip").innerHTML = `
+      <div class="hero-banner">
+        <div>
+          <h2 class="hero-greeting">${greetingText()}, ${esc(displayUser)}!</h2>
+          <p class="hero-sub">Signed in via ${esc(authUser ? authUser.provider : "Demo Mode")} • Everything organized calmly in one place.</p>
+        </div>
+        <div class="hero-pill-row">
+          <span class="hero-pill">${sectionPill}</span>
+          <span class="hero-pill">👨‍👩‍👧 ${state.members.length} family members</span>
+          <span class="hero-pill">📅 ${new Date().toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" })}</span>
+        </div>
+      </div>
+
+      <div class="quote-card">
+        <div class="quote-top">
+          <span class="quote-tag">✨ ${esc(t("dailyQuote"))} #${q.index}</span>
+          <button class="btn btn-sm" onclick="app.nextQuote()">↻ ${esc(t("newQuote"))}</button>
+        </div>
+        <p class="quote-text">“${esc(q.text)}”</p>
+        <div class="quote-author">— ${esc(q.author)}</div>
+      </div>
+    `;
+  }
+
   function renderMemberSwitcher() {
     return `
       <div class="switcher-bar no-print">
         <div class="chip-row">
           <span class="muted" style="font-weight:700">${esc(t("activeMember"))}</span>
           ${state.members.map(m => `
-            <button class="chip ${m.id === state.activeMemberId ? "active" : ""}" onclick="app.setMember('${m.id}')">${esc(m.name)}</button>
+            <button class="chip ${m.id === state.activeMemberId ? "active" : ""}" onclick="app.setMember('${m.id}')">
+              <span class="avatar-dot">${esc(initials(m.name))}</span>
+              ${esc(m.name)}
+            </button>
           `).join("")}
         </div>
         <button class="btn btn-sm" onclick="app.setMainTab('family')">+ Family / Privacy</button>
@@ -168,7 +243,7 @@ window.app = (function () {
       const y = 128 - bh;
       const label = it.label || fmtDate(it.ts);
       return `
-        <rect x="${x}" y="${y}" width="36" height="${bh}" rx="6" fill="${color}" opacity="0.9"></rect>
+        <rect x="${x}" y="${y}" width="36" height="${bh}" rx="8" fill="${color}" opacity="0.9"></rect>
         <text x="${x + 18}" y="${y - 6}" text-anchor="middle" font-size="12" font-weight="700" fill="var(--fg)">${val}</text>
         <text x="${x + 18}" y="148" text-anchor="middle" font-size="12" fill="var(--muted)">${esc(label)}</text>
       `;
@@ -230,7 +305,7 @@ window.app = (function () {
       <div class="panel tint-warning stack-sm" style="margin-top:10px;margin-bottom:0">
         <div class="row-between">
           <div class="row">
-            <strong>🔎 Draft Detected — Please Check &amp; Confirm Before Saving</strong>
+            <strong>🔎 Draft Detected — Check &amp; Confirm Before Saving</strong>
             <span class="badge badge-warn">Human review required</span>
           </div>
           ${d.photo ? `<button class="btn btn-sm" onclick="app.openImageModal(app.getDraftPhoto(), 'OCR Draft Preview')">🔍 Zoom Photo</button>` : ""}
@@ -277,6 +352,7 @@ window.app = (function () {
     const bz = lbp ? bpZone(lbp.sys, lbp.dia, m.goals) : null;
     const sz = lsg ? sugarZone(lsg.val, lsg.ctx, m.goals) : null;
     const bmi = calcBmi(m.vitals.weight, m.heightCm);
+    const stepPct = m.goals.steps ? (m.daily.steps / m.goals.steps) * 100 : 0;
 
     const issues = [];
     if (bz && bz.key === "high") issues.push(`BP ${lbp.sys}/${lbp.dia} (${bz.label})`);
@@ -306,7 +382,7 @@ window.app = (function () {
         <div class="panel tint-primary stack-sm">
           <div class="row-between">
             <div>
-              <h3 class="sub-title">⌚ Import Watch / Health CSV (Free • Works With Noise, boAt, Fire-Boltt &amp; More)</h3>
+              <h3 class="sub-title">⌚ Import Watch / Health CSV (Noise, boAt, Fire-Boltt &amp; More)</h3>
               <div class="muted">Upload an exported CSV file or try the sample — Manual Entry always stays available right below.</div>
             </div>
             <div class="row">
@@ -324,7 +400,7 @@ window.app = (function () {
             ${srcBadge(m.daily.src)}
           </div>
           <div class="grid-2">
-            <div class="list-item" style="background:var(--card-soft)">
+            <div class="list-item" style="background:var(--tile-mint)">
               <div>
                 <strong>💧 Water Intake</strong>
                 <div class="muted">${m.daily.water} / ${m.goals.water} glasses</div>
@@ -532,8 +608,10 @@ window.app = (function () {
                     <strong>${esc(sc.name)}</strong>
                     <div class="muted">Last: ${esc(sc.last)} • Next due: ${esc(sc.due)}</div>
                   </div>
-                  <button class="btn btn-sm" onclick="app.markScreeningDone('${sc.id}')">Mark Done</button>
-                  <span class="badge ${cls}">${sc.status.replace("_", " ")}</span>
+                  <div class="row">
+                    <button class="btn btn-sm" onclick="app.markScreeningDone('${sc.id}')">Mark Done</button>
+                    <span class="badge ${cls}">${sc.status.replace("_", " ")}</span>
+                  </div>
                 </div>`;
             }).join("")}
           </div>
@@ -545,10 +623,31 @@ window.app = (function () {
       ${renderMemberSwitcher()}
       ${alertBanner}
       <div class="kpi-grid" style="margin-top:12px">
-        <div class="kpi"><div class="kpi-label">💧 Water &amp; Steps</div><div class="kpi-value">${m.daily.water}/${m.goals.water}</div><div class="kpi-sub">${m.daily.steps.toLocaleString()} / ${m.goals.steps.toLocaleString()} steps</div></div>
-        <div class="kpi"><div class="kpi-label">❤️ Latest BP</div><div class="kpi-value">${lbp ? lbp.sys + "/" + lbp.dia : "—"}</div><div class="kpi-sub">${bz ? `<span class="badge ${bz.cls}">${esc(bz.label)}</span>` : "Log reading"}</div></div>
-        <div class="kpi"><div class="kpi-label">🩸 Latest Sugar</div><div class="kpi-value">${lsg ? lsg.val : "—"}</div><div class="kpi-sub">${sz ? `${esc(lsg.ctx)} • ${esc(sz.label)}` : "mg/dL"}</div></div>
-        <div class="kpi"><div class="kpi-label">🫁 SpO₂ &amp; BMI</div><div class="kpi-value">${m.vitals.spo2}%</div><div class="kpi-sub">BMI ${bmi} (${bmiLabel(bmi)})</div></div>
+        <div class="kpi kpi-mint">
+          <div class="kpi-row-ring">
+            <div>
+              <div class="kpi-label">Daily Steps</div>
+              <div class="kpi-value">${m.daily.steps.toLocaleString()}</div>
+              <div class="kpi-sub">💧 ${m.daily.water}/${m.goals.water} water</div>
+            </div>
+            ${ringSvg(stepPct, "var(--success)")}
+          </div>
+        </div>
+        <div class="kpi kpi-sky">
+          <div class="kpi-head"><span class="kpi-label">Latest BP</span><span class="kpi-icon">❤️</span></div>
+          <div class="kpi-value">${lbp ? lbp.sys + "/" + lbp.dia : "—"}</div>
+          <div class="kpi-sub">${bz ? `<span class="badge ${bz.cls}">${esc(bz.label)}</span>` : "Log reading"}</div>
+        </div>
+        <div class="kpi kpi-peach">
+          <div class="kpi-head"><span class="kpi-label">Blood Sugar</span><span class="kpi-icon">🩸</span></div>
+          <div class="kpi-value">${lsg ? lsg.val : "—"}</div>
+          <div class="kpi-sub">${sz ? `${esc(lsg.ctx)} • ${esc(sz.label)}` : "mg/dL"}</div>
+        </div>
+        <div class="kpi kpi-lavender">
+          <div class="kpi-head"><span class="kpi-label">SpO₂ &amp; BMI</span><span class="kpi-icon">🫁</span></div>
+          <div class="kpi-value">${m.vitals.spo2}%</div>
+          <div class="kpi-sub">BMI ${bmi} (${bmiLabel(bmi)})</div>
+        </div>
       </div>
       <div class="subtabs no-print">
         ${[
@@ -572,24 +671,29 @@ window.app = (function () {
     const missedCnt = myMeds.filter(x => x.status === "missed").length;
     const lowStockCnt = myMeds.filter(x => x.stock <= 5).length;
     const slots = ["Morning", "Afternoon", "Night"];
+    const pct = myMeds.length ? (takenCnt / myMeds.length) * 100 : 0;
 
     const caregiverMsg = encodeURIComponent(`Sanjivo Meds Update for ${m.name}: ${takenCnt}/${myMeds.length} taken, ${missedCnt} missed, ${lowStockCnt} low stock.`);
 
     return `
       ${renderMemberSwitcher()}
       <div class="kpi-grid">
-        <div class="kpi"><div class="kpi-label">Today's Progress</div><div class="kpi-value">${takenCnt}/${myMeds.length}</div><div class="kpi-sub">Doses marked taken</div></div>
-        <div class="kpi"><div class="kpi-label">Missed Doses</div><div class="kpi-value" style="color:${missedCnt?'var(--danger)':'var(--success)'}">${missedCnt}</div><div class="kpi-sub">${missedCnt ? "Tap Caregiver alert" : "All on track"}</div></div>
-        <div class="kpi"><div class="kpi-label">Low Stock (≤ 5)</div><div class="kpi-value" style="color:${lowStockCnt?'var(--warning)':'var(--success)'}">${lowStockCnt}</div><div class="kpi-sub">Refill reminder</div></div>
-        <div class="kpi"><div class="kpi-label">Active Prescriptions</div><div class="kpi-value">${myRxs.length}</div><div class="kpi-sub">Multi-doctor support</div></div>
+        <div class="kpi kpi-mint">
+          <div class="kpi-row-ring">
+            <div><div class="kpi-label">Today's Progress</div><div class="kpi-value">${takenCnt}/${myMeds.length}</div><div class="kpi-sub">Doses taken</div></div>
+            ${ringSvg(pct, "var(--success)")}
+          </div>
+        </div>
+        <div class="kpi kpi-peach"><div class="kpi-head"><span class="kpi-label">Missed Doses</span><span class="kpi-icon">⏰</span></div><div class="kpi-value" style="color:${missedCnt?'var(--danger)':'var(--success)'}">${missedCnt}</div><div class="kpi-sub">${missedCnt ? "Tap Caregiver alert" : "All on track"}</div></div>
+        <div class="kpi kpi-lavender"><div class="kpi-head"><span class="kpi-label">Low Stock (≤ 5)</span><span class="kpi-icon">📦</span></div><div class="kpi-value" style="color:${lowStockCnt?'var(--warning)':'var(--success)'}">${lowStockCnt}</div><div class="kpi-sub">Refill reminder</div></div>
+        <div class="kpi kpi-sky"><div class="kpi-head"><span class="kpi-label">Active Rx Doctors</span><span class="kpi-icon">📄</span></div><div class="kpi-value">${myRxs.length}</div><div class="kpi-sub">Multi-specialty</div></div>
       </div>
 
-      <!-- Multi-Rx Upload & Filter -->
       <div class="panel tint-primary stack-sm">
         <div class="row-between">
           <div>
             <h3 class="sub-title">📄 Multi-Doctor Prescriptions (BP, Sugar, Skin, Eye, Dental &amp; More)</h3>
-            <div class="muted">Upload any Rx photo (AI draft → mandatory Check &amp; Confirm) or filter pillbox by doctor below.</div>
+            <div class="muted">Upload any Rx photo (AI draft → Check &amp; Confirm) or filter pillbox by doctor below.</div>
           </div>
           <div class="row">
             <label class="btn btn-primary btn-sm">📷 Upload Rx Photo <input type="file" accept="image/*" class="hidden" onchange="app.snapDevice('rx', event)"/></label>
@@ -604,15 +708,15 @@ window.app = (function () {
         </div>
       </div>
 
-      <!-- Pillbox Slots -->
       <div class="grid-3">
         ${slots.map(slot => {
           const items = filteredMeds.filter(x => x.slot === slot);
           const icon = slot === "Morning" ? "🌅" : slot === "Afternoon" ? "☀️" : "🌙";
+          const hasPending = items.some(x => x.status === "pending" || x.status === "missed");
           return `
             <div class="panel stack-sm">
               <div class="row-between">
-                <h3 class="sub-title">${icon} ${slot}</h3>
+                <h3 class="sub-title row">${icon} ${slot} ${hasPending ? `<span class="coral-dot" title="Pending reminder"></span>` : ""}</h3>
                 <span class="badge">${items.length}</span>
               </div>
               ${items.length ? items.map(md => {
@@ -644,7 +748,6 @@ window.app = (function () {
         }).join("")}
       </div>
 
-      <!-- Manual Add Medicine / OTC -->
       <div class="panel stack-sm">
         <h3 class="sub-title">➕ Add Medicine Manually / OTC (Any Specialty)</h3>
         <div class="form-grid-4">
@@ -660,7 +763,6 @@ window.app = (function () {
         </div>
       </div>
 
-      <!-- Caregiver Alert Panel -->
       <div class="panel tint-accent row-between">
         <div>
           <h3 class="sub-title">👨‍👩‍👧 Free Caregiver Alerts (₹0 Combo)</h3>
@@ -681,6 +783,7 @@ window.app = (function () {
     const doneCnt = p.tasks.filter(x => x.done).length;
     const dueVac = p.vaccines.filter(v => v.status !== "ok").length;
     const lowSup = p.supplies.filter(s => s.qty <= s.low);
+    const pct = p.tasks.length ? (doneCnt / p.tasks.length) * 100 : 0;
     const waRefill = encodeURIComponent(`Sanjivo Pet Refill List for ${p.name}: ${lowSup.map(s => s.item + " (" + s.qty + " " + s.unit + " left)").join(", ") || "All stocked!"}`);
 
     let body = "";
@@ -723,10 +826,7 @@ window.app = (function () {
               <div class="list-item">
                 <div class="row">
                   ${v.photo ? `<img src="${v.photo}" class="photo-thumb" alt="${esc(v.title)}" style="cursor:pointer" onclick="app.openImageModal('${v.photo}','${esc(v.title)}')"/>` : ""}
-                  <div>
-                    <strong>${esc(v.title)}</strong>
-                    <div class="muted">Due: ${esc(v.due)}</div>
-                  </div>
+                  <div><strong>${esc(v.title)}</strong><div class="muted">Due: ${esc(v.due)}</div></div>
                 </div>
                 <div class="row">
                   <span class="badge ${cls}">${v.status.replace("_", " ")}</span>
@@ -746,10 +846,7 @@ window.app = (function () {
           </div>
           ${p.supplies.map(s => `
             <div class="list-item ${s.qty <= s.low ? 'tint-warning' : ''}">
-              <div>
-                <strong>${esc(s.item)}</strong>
-                <div class="muted">Alert at ≤ ${s.low} ${esc(s.unit)}</div>
-              </div>
+              <div><strong>${esc(s.item)}</strong><div class="muted">Alert at ≤ ${s.low} ${esc(s.unit)}</div></div>
               <div class="row">
                 ${s.qty <= s.low ? `<span class="badge badge-warn">${esc(t("lowStock"))}</span>` : `<span class="badge badge-ok">OK</span>`}
                 <button class="btn btn-sm" onclick="app.adjSupply('${s.id}', -1)">−</button>
@@ -790,7 +887,7 @@ window.app = (function () {
       <div class="switcher-bar">
         <div class="chip-row">
           ${state.pets.map(pt => `
-            <button class="chip ${pt.id===p.id?'active':''}" onclick="app.setPet('${pt.id}')" style="display:inline-flex;align-items:center;gap:6px">
+            <button class="chip ${pt.id===p.id?'active':''}" onclick="app.setPet('${pt.id}')">
               <img src="${pt.photo}" class="pet-avatar" style="width:22px;height:22px" alt="${esc(pt.name)}"/>
               ${esc(pt.name)} (${esc(pt.type)})
             </button>
@@ -806,10 +903,15 @@ window.app = (function () {
       </div>
 
       <div class="kpi-grid">
-        <div class="kpi"><div class="kpi-label">Daily Care</div><div class="kpi-value">${doneCnt}/${p.tasks.length}</div><div class="kpi-sub">Shared family tasks</div></div>
-        <div class="kpi"><div class="kpi-label">Vaccines Due</div><div class="kpi-value" style="color:${dueVac?'var(--warning)':'var(--success)'}">${dueVac}</div><div class="kpi-sub">${esc(p.vetName)}</div></div>
-        <div class="kpi"><div class="kpi-label">Low Supplies</div><div class="kpi-value" style="color:${lowSup.length?'var(--warning)':'var(--success)'}">${lowSup.length}</div><div class="kpi-sub">Ready for wa.me</div></div>
-        <div class="kpi"><div class="kpi-label">Latest Weight</div><div class="kpi-value">${p.weights.slice(-1)[0]?.val || "—"} kg</div><div class="kpi-sub">${esc(p.age)} • ${esc(p.breed)}</div></div>
+        <div class="kpi kpi-mint">
+          <div class="kpi-row-ring">
+            <div><div class="kpi-label">Daily Care</div><div class="kpi-value">${doneCnt}/${p.tasks.length}</div><div class="kpi-sub">Shared tasks</div></div>
+            ${ringSvg(pct, "var(--success)")}
+          </div>
+        </div>
+        <div class="kpi kpi-peach"><div class="kpi-head"><span class="kpi-label">Vaccines Due</span><span class="kpi-icon">🩺</span></div><div class="kpi-value" style="color:${dueVac?'var(--warning)':'var(--success)'}">${dueVac}</div><div class="kpi-sub">${esc(p.vetName)}</div></div>
+        <div class="kpi kpi-lavender"><div class="kpi-head"><span class="kpi-label">Low Supplies</span><span class="kpi-icon">📦</span></div><div class="kpi-value" style="color:${lowSup.length?'var(--warning)':'var(--success)'}">${lowSup.length}</div><div class="kpi-sub">Ready for wa.me</div></div>
+        <div class="kpi kpi-sky"><div class="kpi-head"><span class="kpi-label">Latest Weight</span><span class="kpi-icon">⚖️</span></div><div class="kpi-value">${p.weights.slice(-1)[0]?.val || "—"} kg</div><div class="kpi-sub">${esc(p.age)}</div></div>
       </div>
 
       <div class="subtabs">
@@ -842,21 +944,23 @@ window.app = (function () {
             const canSee = mem.shareVitals || mem.id === state.activeMemberId;
             const wa = encodeURIComponent(`Sanjivo Status (${mem.name}): BP ${lbp ? lbp.sys+"/"+lbp.dia : "—"}, Sugar ${lsg ? lsg.val : "—"}, SpO₂ ${mem.vitals.spo2}%.`);
             return `
-              <div class="panel stack-sm" style="background:var(--bg);margin-bottom:0">
-                <div class="row-between">
-                  <strong>${esc(mem.name)}</strong>
-                  <span class="badge badge-primary">${esc(mem.role.split("•")[0].trim())}</span>
+              <div class="panel stack-sm" style="background:var(--tile-sky);margin-bottom:0;display:flex;flex-direction:column;justify-content:space-between">
+                <div class="stack-sm">
+                  <div class="row-between">
+                    <div class="row"><span class="avatar-dot">${esc(initials(mem.name))}</span><strong>${esc(mem.name)}</strong></div>
+                    <span class="badge badge-primary">${esc(mem.role.split("•")[0].trim())}</span>
+                  </div>
+                  ${canSee ? `
+                    <div class="muted">BP: <strong>${lbp ? lbp.sys+"/"+lbp.dia : "—"}</strong> • Sugar: <strong>${lsg ? lsg.val : "—"}</strong> • SpO₂: <strong>${mem.vitals.spo2}%</strong></div>
+                    <div class="muted" style="min-height:36px">Mood/Notes: ${mem.hideMoodNotes && mem.id !== state.activeMemberId ? "<em>🔒 Private</em>" : esc(mem.daily.mood + " — " + mem.daily.mealNote)}</div>
+                  ` : `<div class="muted" style="min-height:54px"><em>🔒 Vitals hidden by member privacy setting.</em></div>`}
+                  <label class="row" style="font-size:12.5px;cursor:pointer">
+                    <input type="checkbox" ${mem.shareVitals ? "checked" : ""} onchange="app.togglePrivacy('${mem.id}','shareVitals',this.checked)"/> Share vitals &amp; alerts
+                  </label>
+                  <label class="row" style="font-size:12.5px;cursor:pointer">
+                    <input type="checkbox" ${mem.hideMoodNotes ? "checked" : ""} onchange="app.togglePrivacy('${mem.id}','hideMoodNotes',this.checked)"/> Keep mood &amp; notes private
+                  </label>
                 </div>
-                ${canSee ? `
-                  <div class="muted">BP: <strong>${lbp ? lbp.sys+"/"+lbp.dia : "—"}</strong> • Sugar: <strong>${lsg ? lsg.val : "—"}</strong> • SpO₂: <strong>${mem.vitals.spo2}%</strong></div>
-                  <div class="muted">Mood/Notes: ${mem.hideMoodNotes && mem.id !== state.activeMemberId ? "<em>🔒 Private</em>" : esc(mem.daily.mood + " — " + mem.daily.mealNote)}</div>
-                ` : `<div class="muted"><em>🔒 Vitals hidden by member privacy setting.</em></div>`}
-                <label class="row" style="font-size:12.5px;cursor:pointer">
-                  <input type="checkbox" ${mem.shareVitals ? "checked" : ""} onchange="app.togglePrivacy('${mem.id}','shareVitals',this.checked)"/> Share vitals &amp; alerts
-                </label>
-                <label class="row" style="font-size:12.5px;cursor:pointer">
-                  <input type="checkbox" ${mem.hideMoodNotes ? "checked" : ""} onchange="app.togglePrivacy('${mem.id}','hideMoodNotes',this.checked)"/> Keep mood &amp; notes private
-                </label>
                 <div class="row">
                   <a class="btn btn-sm btn-wa" style="flex:1" href="https://wa.me/?text=${wa}" target="_blank" rel="noopener noreferrer">💬 WhatsApp</a>
                   <a class="btn btn-sm btn-call" style="flex:1" href="tel:${esc(mem.phone)}">📞 Call</a>
@@ -875,7 +979,7 @@ window.app = (function () {
       <div class="grid-2">
         <div class="panel stack-sm">
           <h3 class="sub-title">💾 Backup, Export &amp; Sync (₹0)</h3>
-          <div class="muted">Your data is saved locally right now and automatically upgrades to Supabase when Netlify env vars are added.</div>
+          <div class="muted">Signed in as <strong>${esc(authUser ? authUser.email || authUser.name : "Demo")}</strong>. Automatically syncs with Supabase when Netlify env vars are configured.</div>
           <div class="row">
             <button class="btn btn-primary btn-sm" onclick="app.exportJson()">⬇ Export Backup (JSON)</button>
             <button class="btn btn-sm" onclick="app.exportCsv()">⬇ Export Vitals (CSV)</button>
@@ -885,7 +989,7 @@ window.app = (function () {
         </div>
 
         <div class="panel stack-sm">
-          <h3 class="sub-title">🤖 Recent Alert Activity (Telegram Bot + Free Combo)</h3>
+          <h3 class="sub-title">🤖 Recent Alert Activity (Telegram Bot + ₹0 Combo)</h3>
           <div class="muted">${esc(state.telegramChatLabel)}</div>
           ${state.alertLog.slice(0, 4).map(a => `<div class="list-item"><span style="font-size:12.5px">${esc(a.text)}</span><span class="muted">${fmtDate(a.ts)}</span></div>`).join("")}
         </div>
@@ -900,11 +1004,11 @@ window.app = (function () {
     const lbp = m.bpLogs.slice().sort((a, b) => b.ts - a.ts).slice(0, 5);
     const lsg = m.sugarLogs.slice().sort((a, b) => b.ts - a.ts).slice(0, 5);
     document.getElementById("print-summary").innerHTML = `
-      <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:2px solid #0f4c5c;padding-bottom:10px;margin-bottom:12px">
+      <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:2px solid #0f5c6e;padding-bottom:10px;margin-bottom:12px">
         <div style="display:flex;align-items:center;gap:12px">
           <img src="assets/sanjivo-logo.jpg" alt="Sanjivo" style="height:56px;width:56px;object-fit:contain"/>
           <div>
-            <h1 style="margin:0;color:#0f4c5c;font-size:20px">Sanjivo — Doctor Visit Summary</h1>
+            <h1 style="margin:0;color:#0f5c6e;font-size:20px">Sanjivo — Doctor Visit Summary</h1>
             <div style="font-size:12px;color:#555">Generated: ${new Date().toLocaleDateString("en-IN")} • Patient: <strong>${esc(m.name)}</strong> (${esc(m.role)})</div>
           </div>
         </div>
@@ -935,8 +1039,11 @@ window.app = (function () {
   }
 
   function render() {
+    renderLoginScreen();
+    if (!authUser) return;
     applyThemeAndMode();
     renderNav();
+    renderHeroStrip();
     const main = document.getElementById("app-main");
     if (mainTab === "health") main.innerHTML = renderHealthModule();
     else if (mainTab === "meds") main.innerHTML = renderMedsModule();
@@ -945,13 +1052,52 @@ window.app = (function () {
     renderPrintSummary();
   }
 
-  /* ================= ACTIONS ================= */
   return {
     init: async function () {
       render();
       await window.SanjivoStore.initCloudConfig();
-      applyThemeAndMode();
+      if (authUser) applyThemeAndMode();
     },
+    /* Auth actions */
+    loginWithGoogle: () => {
+      const oauthUrl = window.SanjivoStore.getGoogleOAuthUrl();
+      if (oauthUrl) {
+        window.location.href = oauthUrl;
+      } else {
+        authUser = { name: "Priya", email: "priya@gmail.com", provider: "Google (Preview Mode)" };
+        window.SanjivoStore.setSavedUser(authUser);
+        render();
+        toast("Signed in with Google preview! (Enable Google OAuth in Supabase when publishing.)");
+      }
+    },
+    loginWithEmail: async () => {
+      const email = (document.getElementById("login-email").value || "").trim();
+      if (!email) return toast("Enter your Gmail/email address.");
+      const res = await window.SanjivoStore.sendMagicLink(email);
+      if (res.sent) {
+        toast("✨ Sign-in link sent to " + email + "!");
+      } else {
+        const name = email.split("@")[0].replace(/[._-]/g, " ");
+        const cleanName = name.charAt(0).toUpperCase() + name.slice(1);
+        authUser = { name: cleanName || "Family", email, provider: "Email (Preview Mode)" };
+        window.SanjivoStore.setSavedUser(authUser);
+        render();
+        toast("Signed in as " + authUser.name + " (Local Preview Mode)");
+      }
+    },
+    enterDemoFamily: () => {
+      authUser = { name: "Priya", email: "demo@sanjivo.app", provider: "Demo Family" };
+      window.SanjivoStore.setSavedUser(authUser);
+      render();
+      toast("🌿 Welcome to Sanjivo Demo Family!");
+    },
+    signOut: () => {
+      authUser = null;
+      window.SanjivoStore.setSavedUser(null);
+      render();
+      toast("Signed out safely.");
+    },
+    nextQuote: () => { quoteOffset += 1; render(); },
     setMainTab: tab => { mainTab = tab; render(); },
     setHealthTab: tab => { healthTab = tab; render(); },
     setPetTab: tab => { petTab = tab; render(); },
@@ -978,12 +1124,7 @@ window.app = (function () {
       window.speechSynthesis.speak(ut);
       toast("🔊 Speaking status...");
     },
-    adjWater: delta => {
-      const m = activeMember();
-      m.daily.water = Math.max(0, m.daily.water + delta);
-      m.daily.src = "manual";
-      persist(); render();
-    },
+    adjWater: delta => { const m = activeMember(); m.daily.water = Math.max(0, m.daily.water + delta); m.daily.src = "manual"; persist(); render(); },
     saveDaily: () => {
       const m = activeMember();
       m.goals.water = Math.max(1, parseInt(document.getElementById("hd-wgoal").value, 10) || m.goals.water);
@@ -1032,22 +1173,18 @@ window.app = (function () {
       m.vitals.pulse = parseInt(document.getElementById("vt-pulse").value, 10) || m.vitals.pulse;
       m.vitals.temp = parseFloat(document.getElementById("vt-temp").value) || m.vitals.temp;
       const w = parseFloat(document.getElementById("vt-weight").value) || m.vitals.weight;
-      m.vitals.weight = w;
-      m.vitals.src = "manual";
+      m.vitals.weight = w; m.vitals.src = "manual";
       m.weightHistory.push({ date: "Today", val: w });
       if (m.weightHistory.length > 7) m.weightHistory.shift();
       if (m.vitals.spo2 < 95 || m.vitals.temp >= 99.5) queueAlert(m, `Vitals alert for ${m.name}: SpO₂ ${m.vitals.spo2}%, Temp ${m.vitals.temp}°F.`);
       persist(); render(); toast("Home Vitals saved!");
     },
     markScreeningDone: id => {
-      const m = activeMember();
-      const sc = m.screenings.find(x => x.id === id);
+      const sc = activeMember().screenings.find(x => x.id === id);
       if (!sc) return;
-      sc.last = new Date().toISOString().slice(0, 10);
-      sc.status = "ok";
+      sc.last = new Date().toISOString().slice(0, 10); sc.status = "ok";
       persist(); render(); toast(`${sc.name} marked done!`);
     },
-    /* OCR & CSV Draft Handlers */
     loadSampleOcr: kind => {
       if (kind === "bp") draftOcr = { kind: "bp", photo: window.SANJIVO_SAMPLES.bpPhoto, fields: { sys: 128, dia: 82, pulse: 72, ctx: "Morning" }, note: "Sample Omron BP reading ready — check numbers before saving." };
       else if (kind === "sugar") draftOcr = { kind: "sugar", photo: window.SANJIVO_SAMPLES.sugarPhoto, fields: { val: 114, ctx: "Fasting" }, note: "Sample Accu-Chek reading ready — check numbers before saving." };
@@ -1066,7 +1203,6 @@ window.app = (function () {
         if (res && !res.fallback && res.draft) {
           draftOcr = { kind, photo: dataUrl, fields: res.draft, note: "Read via Gemini OCR — please verify carefully before saving." };
         } else {
-          // Graceful fallback so user can still read photo visually & confirm/type manually
           const defaults = {
             bp: { sys: "", dia: "", pulse: "", ctx: "Morning" },
             sugar: { val: "", ctx: "Fasting" },
@@ -1120,14 +1256,7 @@ window.app = (function () {
       draftOcr = null;
       persist(); render(); toast("Confirmed & saved!");
     },
-    loadSampleCsv: () => {
-      draftCsv = {
-        rows: [
-          { date: "2026-12-26", steps: 6180, sleep: 7.4, pulse: 71, spo2: 98, weight: 71.2 }
-        ]
-      };
-      render();
-    },
+    loadSampleCsv: () => { draftCsv = { rows: [{ date: "2026-12-26", steps: 6180, sleep: 7.4, pulse: 71, spo2: 98, weight: 71.2 }] }; render(); },
     uploadWatchCsv: event => {
       const file = event.target.files && event.target.files[0];
       if (!file) return;
@@ -1136,20 +1265,12 @@ window.app = (function () {
         const lines = String(reader.result || "").trim().split(/\r?\n/).filter(Boolean);
         if (lines.length < 2) return toast("CSV needs a header row + data row.");
         const headers = lines[0].split(",").map(h => h.trim().toLowerCase());
-        const rows = lines.slice(1).map(ln => {
-          const vals = ln.split(",").map(v => v.trim());
-          const obj = {};
-          headers.forEach((h, i) => obj[h] = vals[i] || "");
-          return obj;
-        });
-        draftCsv = { rows };
+        draftCsv = { rows: lines.slice(1).map(ln => { const vals = ln.split(",").map(v => v.trim()); const o = {}; headers.forEach((h, i) => o[h] = vals[i] || ""); return o; }) };
         render();
       };
       reader.readAsText(file);
     },
-    downloadCsvTemplate: () => {
-      window.SanjivoStore.downloadFile("sanjivo-watch-template.csv", "date,steps,sleep,pulse,spo2,weight\n2026-12-26,6120,7.2,72,98,71.4\n", "text/csv");
-    },
+    downloadCsvTemplate: () => window.SanjivoStore.downloadFile("sanjivo-watch-template.csv", "date,steps,sleep,pulse,spo2,weight\n2026-12-26,6120,7.2,72,98,71.4\n", "text/csv"),
     clearDraftCsv: () => { draftCsv = null; render(); },
     confirmDraftCsv: () => {
       if (!draftCsv || !draftCsv.rows.length) return;
@@ -1163,7 +1284,6 @@ window.app = (function () {
       draftCsv = null;
       persist(); render(); toast("Watch CSV imported & confirmed!");
     },
-    /* Meds */
     markMed: (id, status) => {
       const md = state.medicines.find(x => x.id === id);
       if (!md) return;
@@ -1174,42 +1294,22 @@ window.app = (function () {
       persist(); render(); toast(`${md.name} marked ${status}`);
     },
     uploadMedPhoto: (id, event) => {
-      const file = event.target.files && event.target.files[0];
-      fileToDataUrl(file, dataUrl => {
+      fileToDataUrl(event.target.files && event.target.files[0], dataUrl => {
         const md = state.medicines.find(x => x.id === id);
         if (!md) return;
-        md.photo = dataUrl; md.photoVerified = true;
-        persist(); render(); toast("Medicine photo attached!");
+        md.photo = dataUrl; md.photoVerified = true; persist(); render(); toast("Medicine photo attached!");
       });
     },
     addManualMed: () => {
       const name = document.getElementById("nm-name").value.trim();
       if (!name) return toast("Enter medicine name.");
-      state.medicines.push({
-        id: "med_" + Date.now(),
-        memberId: state.activeMemberId,
-        rxId: null,
-        name,
-        form: document.getElementById("nm-form").value,
-        slot: document.getElementById("nm-slot").value,
-        time: document.getElementById("nm-time").value || "8:00 AM",
-        freq: document.getElementById("nm-freq").value || "Daily",
-        note: "Added manually",
-        stock: parseInt(document.getElementById("nm-stock").value, 10) || 10,
-        status: "pending",
-        photo: "",
-        photoVerified: false
-      });
+      state.medicines.push({ id: "med_" + Date.now(), memberId: state.activeMemberId, rxId: null, name, form: document.getElementById("nm-form").value, slot: document.getElementById("nm-slot").value, time: document.getElementById("nm-time").value || "8:00 AM", freq: document.getElementById("nm-freq").value || "Daily", note: "Added manually", stock: parseInt(document.getElementById("nm-stock").value, 10) || 10, status: "pending", photo: "", photoVerified: false });
       persist(); render(); toast("Medicine added manually!");
     },
-    /* Pets */
     togglePetTask: id => {
-      const p = activePet();
-      const tk = p.tasks.find(x => x.id === id);
+      const tk = activePet().tasks.find(x => x.id === id);
       if (!tk) return;
-      tk.done = !tk.done;
-      tk.doneBy = tk.done ? state.actingAs : "";
-      tk.doneAt = tk.done ? fmtTimeNow() : "";
+      tk.done = !tk.done; tk.doneBy = tk.done ? state.actingAs : ""; tk.doneAt = tk.done ? fmtTimeNow() : "";
       persist(); render();
     },
     addPetTask: () => {
@@ -1219,8 +1319,7 @@ window.app = (function () {
       persist(); render(); toast("Pet task added!");
     },
     uploadVacPhoto: (id, event) => {
-      const file = event.target.files && event.target.files[0];
-      fileToDataUrl(file, dataUrl => {
+      fileToDataUrl(event.target.files && event.target.files[0], dataUrl => {
         const v = activePet().vaccines.find(x => x.id === id);
         if (!v) return;
         v.photo = dataUrl; persist(); render(); toast("Vaccine card photo saved!");
@@ -1231,22 +1330,9 @@ window.app = (function () {
       if (!v) return;
       v.status = "ok"; persist(); render(); toast("Vaccine marked done!");
     },
-    adjSupply: (id, delta) => {
-      const s = activePet().supplies.find(x => x.id === id);
-      if (!s) return;
-      s.qty = Math.max(0, s.qty + delta); persist(); render();
-    },
-    markGroomToday: id => {
-      const g = activePet().grooming.find(x => x.id === id);
-      if (!g) return;
-      g.last = new Date().toISOString().slice(0, 10); persist(); render(); toast("Grooming updated!");
-    },
-    addPetWeight: () => {
-      const v = parseFloat(document.getElementById("pw-val").value);
-      if (!v) return toast("Enter weight in kg.");
-      activePet().weights.push({ date: "Today", val: v });
-      persist(); render(); toast("Pet weight logged!");
-    },
+    adjSupply: (id, delta) => { const s = activePet().supplies.find(x => x.id === id); if (!s) return; s.qty = Math.max(0, s.qty + delta); persist(); render(); },
+    markGroomToday: id => { const g = activePet().grooming.find(x => x.id === id); if (!g) return; g.last = new Date().toISOString().slice(0, 10); persist(); render(); toast("Grooming updated!"); },
+    addPetWeight: () => { const v = parseFloat(document.getElementById("pw-val").value); if (!v) return toast("Enter weight in kg."); activePet().weights.push({ date: "Today", val: v }); persist(); render(); toast("Pet weight logged!"); },
     openAddPetModal: () => {
       document.getElementById("modal-card").innerHTML = `
         <div class="stack-sm">
@@ -1274,48 +1360,17 @@ window.app = (function () {
       const emoji = type === "Cat" ? "🐱" : type === "Bird" ? "🦜" : type === "Rabbit" ? "🐰" : type === "Dog" ? "🐶" : "🐾";
       const avatar = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"><rect width="96" height="96" rx="48" fill="#eef5f5"/><text x="48" y="61" text-anchor="middle" font-size="44">${emoji}</text></svg>`);
       const id = "pt_" + Date.now();
-      state.pets.push({
-        id, name, type,
-        breed: document.getElementById("np-breed").value.trim() || type,
-        age: document.getElementById("np-age").value.trim() || "1 yr",
-        vetName: document.getElementById("np-vet").value.trim() || "Family Vet",
-        vetPhone: document.getElementById("np-phone").value.trim() || "9820011223",
-        photo: avatar,
-        tasks: [{ id: "tk_" + Date.now(), category: "Feeding", title: "Daily Meal", time: "8:00 AM", done: false, doneBy: "", doneAt: "" }],
-        vaccines: [], supplies: [], grooming: [], weights: [{ date: "Today", val: 5.0 }]
-      });
-      state.activePetId = id;
-      persist(); app.closeModal(); render(); toast(`${name} added!`);
+      state.pets.push({ id, name, type, breed: document.getElementById("np-breed").value.trim() || type, age: document.getElementById("np-age").value.trim() || "1 yr", vetName: document.getElementById("np-vet").value.trim() || "Family Vet", vetPhone: document.getElementById("np-phone").value.trim() || "9820011223", photo: avatar, tasks: [{ id: "tk_" + Date.now(), category: "Feeding", title: "Daily Meal", time: "8:00 AM", done: false, doneBy: "", doneAt: "" }], vaccines: [], supplies: [], grooming: [], weights: [{ date: "Today", val: 5.0 }] });
+      state.activePetId = id; persist(); app.closeModal(); render(); toast(`${name} added!`);
     },
-    /* Family & Backup */
-    togglePrivacy: (id, key, val) => {
-      const mem = state.members.find(x => x.id === id);
-      if (!mem) return;
-      mem[key] = !!val;
-      persist(); window.SanjivoStore.pushMemberSnapshot(mem); render();
-    },
+    togglePrivacy: (id, key, val) => { const mem = state.members.find(x => x.id === id); if (!mem) return; mem[key] = !!val; persist(); window.SanjivoStore.pushMemberSnapshot(mem); render(); },
     addMember: () => {
       const name = document.getElementById("fm-name").value.trim();
       if (!name) return toast("Enter family member name.");
-      state.members.push({
-        id: "m_" + Date.now(),
-        name,
-        role: document.getElementById("fm-role").value.trim() || "Family • Wellness",
-        phone: document.getElementById("fm-phone").value.trim() || "108",
-        heightCm: 165, shareVitals: true, hideMoodNotes: true,
-        goals: { water: 8, steps: 6000, bpSys: 140, bpDia: 90, fastingSugar: 126, postMealSugar: 180 },
-        daily: { water: 0, steps: 0, sleepHrs: 7, mood: "Calm", mealNote: "", src: "manual" },
-        vitals: { spo2: 98, pulse: 72, temp: 98.4, weight: 65, src: "manual" },
-        weightHistory: [{ date: "Today", val: 65 }],
-        bpLogs: [], sugarLogs: [], labs: [], screenings: []
-      });
+      state.members.push({ id: "m_" + Date.now(), name, role: document.getElementById("fm-role").value.trim() || "Family • Wellness", phone: document.getElementById("fm-phone").value.trim() || "108", heightCm: 165, shareVitals: true, hideMoodNotes: true, goals: { water: 8, steps: 6000, bpSys: 140, bpDia: 90, fastingSugar: 126, postMealSugar: 180 }, daily: { water: 0, steps: 0, sleepHrs: 7, mood: "Calm", mealNote: "", src: "manual" }, vitals: { spo2: 98, pulse: 72, temp: 98.4, weight: 65, src: "manual" }, weightHistory: [{ date: "Today", val: 65 }], bpLogs: [], sugarLogs: [], labs: [], screenings: [] });
       persist(); render(); toast(`${name} added!`);
     },
-    sendAlertNow: async msg => {
-      queueAlert(activeMember(), msg);
-      toast("🤖 Telegram alert queued (connect bot token in Netlify for live push)");
-      render();
-    },
+    sendAlertNow: async msg => { queueAlert(activeMember(), msg); toast("🤖 Telegram alert queued (connect bot token in Netlify for live push)"); render(); },
     exportJson: () => { window.SanjivoStore.exportJson(state); toast("JSON backup downloaded!"); },
     exportCsv: () => { window.SanjivoStore.exportVitalsCsv(state); toast("Vitals CSV downloaded!"); },
     importJson: event => {
@@ -1326,22 +1381,14 @@ window.app = (function () {
         try {
           const parsed = JSON.parse(String(reader.result));
           if (!Array.isArray(parsed.members) || !Array.isArray(parsed.pets)) throw new Error("Invalid");
-          state = parsed;
-          persist(); render(); toast("Backup restored!");
+          state = parsed; persist(); render(); toast("Backup restored!");
         } catch (e) { toast("Invalid backup JSON file."); }
       };
       reader.readAsText(file);
     },
-    resetDemoData: () => {
-      state = window.createSeedState();
-      persist(); render(); toast("Demo data reset!");
-    },
+    resetDemoData: () => { state = window.createSeedState(); persist(); render(); toast("Demo data reset!"); },
     openImageModal: (src, title) => {
-      document.getElementById("modal-card").innerHTML = `
-        <div class="stack-sm">
-          <div class="row-between"><strong>${esc(title || "Preview")}</strong><button class="btn btn-sm" onclick="app.closeModal()">Close</button></div>
-          <img src="${src}" alt="${esc(title)}" style="width:100%;height:auto;border-radius:12px;border:1px solid var(--border)"/>
-        </div>`;
+      document.getElementById("modal-card").innerHTML = `<div class="stack-sm"><div class="row-between"><strong>${esc(title || "Preview")}</strong><button class="btn btn-sm" onclick="app.closeModal()">Close</button></div><img src="${src}" alt="${esc(title)}" style="width:100%;height:auto;border-radius:14px;border:1px solid var(--border)"/></div>`;
       document.getElementById("modal-root").classList.remove("hidden");
     },
     closeModal: () => document.getElementById("modal-root").classList.add("hidden")

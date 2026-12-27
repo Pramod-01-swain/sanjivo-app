@@ -1,5 +1,6 @@
 window.SanjivoStore = (function () {
   const STORAGE_KEY = "sanjivo_app_state_v1";
+  const AUTH_KEY = "sanjivo_auth_user_v1";
   let config = { supabaseUrl: "", supabaseAnonKey: "", mode: "local" };
 
   function loadLocal() {
@@ -21,6 +22,20 @@ window.SanjivoStore = (function () {
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
   }
 
+  function getSavedUser() {
+    try {
+      const raw = localStorage.getItem(AUTH_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) { return null; }
+  }
+
+  function setSavedUser(user) {
+    try {
+      if (user) localStorage.setItem(AUTH_KEY, JSON.stringify(user));
+      else localStorage.removeItem(AUTH_KEY);
+    } catch (e) {}
+  }
+
   async function initCloudConfig() {
     try {
       const host = (window.location && window.location.hostname) || "";
@@ -39,6 +54,35 @@ window.SanjivoStore = (function () {
       config.mode = "local";
     }
     return config;
+  }
+
+  function getGoogleOAuthUrl() {
+    if (config.mode !== "supabase") return null;
+    const redirectTo = encodeURIComponent(window.location.origin + "/");
+    return `${config.supabaseUrl}/auth/v1/authorize?provider=google&redirect_to=${redirectTo}`;
+  }
+
+  async function sendMagicLink(email) {
+    if (config.mode !== "supabase") {
+      return { sent: false, localDemo: true };
+    }
+    try {
+      const res = await fetch(`${config.supabaseUrl}/auth/v1/otp`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: config.supabaseAnonKey
+        },
+        body: JSON.stringify({
+          email,
+          create_user: true,
+          options: { emailRedirectTo: window.location.origin + "/" }
+        })
+      });
+      return { sent: res.ok, localDemo: false };
+    } catch (e) {
+      return { sent: false, localDemo: false };
+    }
   }
 
   async function pushMemberSnapshot(member) {
@@ -126,7 +170,11 @@ window.SanjivoStore = (function () {
     getMode: () => config.mode,
     loadLocal,
     saveLocal,
+    getSavedUser,
+    setSavedUser,
     initCloudConfig,
+    getGoogleOAuthUrl,
+    sendMagicLink,
     pushMemberSnapshot,
     triggerOcr,
     triggerTelegramAlert,
