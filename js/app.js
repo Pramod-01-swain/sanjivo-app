@@ -253,20 +253,20 @@ window.app = (function () {
           state.lang = data.lang || state.lang;
           state.seniorMode = Boolean(data.seniorMode);
           state.theme = data.theme || "auto";
-          if (data.activeMemberId) state.activeMemberId = data.activeMemberId;
-          if (data.actingAs) state.actingAs = data.actingAs;
-          if (data.activePetId) state.activePetId = data.activePetId;
+          state.activeMemberId = data.activeMemberId || "";
+          state.actingAs = data.actingAs || "";
+          state.activePetId = data.activePetId || "";
           render();
         },
         onMembers: rows => {
-          if (rows.length) {
-            state.members = rows.sort((a, b) => a.name.localeCompare(b.name));
-            if (!state.members.some(m => m.id === state.activeMemberId)) {
-              state.activeMemberId = state.members[0].id;
-            }
-            cloudReady = true;
-            render();
+          state.members = rows.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+          if (state.members.length === 0) {
+            state.activeMemberId = "";
+          } else if (!state.members.some(m => m.id === state.activeMemberId)) {
+            state.activeMemberId = state.members[0].id;
           }
+          cloudReady = true;
+          render();
         },
         onPrescriptions: rows => {
           state.prescriptions = rows;
@@ -277,13 +277,13 @@ window.app = (function () {
           render();
         },
         onPets: rows => {
-          if (rows.length) {
-            state.pets = rows.sort((a, b) => a.name.localeCompare(b.name));
-            if (!state.pets.some(p => p.id === state.activePetId)) {
-              state.activePetId = state.pets[0].id;
-            }
-            render();
+          state.pets = rows.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+          if (state.pets.length === 0) {
+            state.activePetId = "";
+          } else if (!state.pets.some(p => p.id === state.activePetId)) {
+            state.activePetId = state.pets[0].id;
           }
+          render();
         },
         onAlerts: rows => {
           state.alertLog = rows.sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 12);
@@ -317,7 +317,7 @@ window.app = (function () {
         sync.textContent = "☁️ Syncing...";
         sync.className = "badge badge-primary";
       } else {
-        sync.textContent = "Preview — Sign in to save";
+        sync.textContent = "Sign in to save";
         sync.className = "badge badge-primary";
       }
     }
@@ -350,26 +350,33 @@ window.app = (function () {
   function renderHeroStrip() {
     const q = window.getDailyQuote(quoteOffset);
     const m = activeMember();
-    if (!m) return;
-    const myMeds = state.medicines.filter(x => x.memberId === m.id);
+    const myMeds = m ? state.medicines.filter(x => x.memberId === m.id) : [];
     const takenCnt = myMeds.filter(x => x.status === "taken").length;
     const displayUser = currentUser
       ? (currentUser.displayName || (currentUser.email || "Family").split("@")[0])
-      : "Family";
+      : "Welcome";
 
     const sectionPill = mainTab === "pets"
-      ? `🐾 ${state.pets.length} real pets tracked`
-      : `💊 ${takenCnt}/${myMeds.length} meds taken for ${esc(m.name.split(" ")[0])}`;
+      ? `🐾 ${state.pets.length} pet${state.pets.length === 1 ? "" : "s"} tracked`
+      : m
+        ? `💊 ${takenCnt}/${myMeds.length} meds taken for ${esc(m.name.split(" ")[0])}`
+        : `🌱 Fresh start — add your first member`;
+
+    const subText = currentUser
+      ? (state.members.length
+        ? "Your family data is safely synced across all your devices."
+        : "Your account is clean and ready. Add your first family member to begin!")
+      : "Sign in with Google to add your family members and save everything safely.";
 
     document.getElementById("hero-strip").innerHTML = `
       <div class="hero-banner">
         <div>
           <h2 class="hero-greeting">${greetingText()}, ${esc(displayUser)}!</h2>
-          <p class="hero-sub">${currentUser ? "Your family data is safely synced across all your devices." : "Previewing sample Indian family data — sign in with Google to save your own."}</p>
+          <p class="hero-sub">${subText}</p>
         </div>
         <div class="hero-pill-row">
           <span class="hero-pill">${sectionPill}</span>
-          <span class="hero-pill">👨‍👩‍👧 ${state.members.length} family members</span>
+          <span class="hero-pill">👨‍👩‍👧 ${state.members.length} family member${state.members.length === 1 ? "" : "s"}</span>
           <span class="hero-pill">📅 ${new Date().toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" })}</span>
         </div>
       </div>
@@ -519,7 +526,29 @@ window.app = (function () {
   /* ================= MODULE 1: HEALTH MANAGER (NO PETS) ================= */
   function renderHealthModule() {
     const m = activeMember();
-    if (!m) return `<div class="panel">No family member yet.</div>`;
+    if (!m) {
+      return `
+        <div class="panel stack-sm" style="margin-top:12px">
+          <div class="row-between">
+            <div>
+              <h3 class="section-title">🌱 Welcome to Sanjivo — Let's add your first family member</h3>
+              <p class="muted" style="margin:4px 0 0">${currentUser ? "Your account starts completely fresh with zero sample data. Add yourself or a family member to track BP, blood sugar, daily wellness, and medicines." : "Sign in with Google and add your first family member to start saving health readings across your devices."}</p>
+            </div>
+            ${!currentUser ? `<button class="btn btn-primary btn-sm" onclick="app.handleAuthButton()">Sign in with Google</button>` : ""}
+          </div>
+          <div class="form-grid-4" style="padding-top:6px">
+            <div><label class="field-label">Full Name *</label><input id="wf-name" type="text" maxlength="120" placeholder="e.g. Rohan (Self)"/></div>
+            <div><label class="field-label">Role / Focus</label><input id="wf-role" type="text" maxlength="120" placeholder="e.g. Parent • BP & Sugar"/></div>
+            <div><label class="field-label">Phone (optional)</label><input id="wf-phone" type="tel" maxlength="32" placeholder="e.g. 98XXXXXXXX"/></div>
+            <div><label class="field-label">Height (cm)</label><input id="wf-height" type="number" min="30" max="260" step="0.5" value="165"/></div>
+          </div>
+          <div class="row">
+            <button class="btn btn-primary" onclick="app.addMemberFromWelcome()">+ Add First Family Member</button>
+            <button class="btn" onclick="app.setMainTab('pets')">🐾 Skip to Pet Care</button>
+          </div>
+        </div>
+      `;
+    }
     const lbp = (m.bpLogs || []).slice().sort((a, b) => b.ts - a.ts)[0];
     const lsg = (m.sugarLogs || []).slice().sort((a, b) => b.ts - a.ts)[0];
     const bz = lbp ? bpZone(lbp.sys, lbp.dia, m.goals) : null;
@@ -836,7 +865,17 @@ window.app = (function () {
   /* ================= MODULE 2: MULTI-RX MEDICINE REMINDER (NO PETS) ================= */
   function renderMedsModule() {
     const m = activeMember();
-    if (!m) return `<div class="panel">No family member yet.</div>`;
+    if (!m) {
+      return `
+        <div class="panel stack-sm" style="margin-top:12px">
+          <h3 class="section-title">💊 Medicine reminders need a family member first</h3>
+          <p class="muted" style="margin:0">Add yourself or a family member to upload prescriptions, track Morning / Afternoon / Night pills, and monitor low stock.</p>
+          <div class="row">
+            <button class="btn btn-primary" onclick="app.setMainTab('family')">+ Add Family Member</button>
+          </div>
+        </div>
+      `;
+    }
     const myRxs = state.prescriptions.filter(r => r.memberId === m.id);
     const myMeds = state.medicines.filter(x => x.memberId === m.id);
     const filteredMeds = rxFilter === "all" ? myMeds : rxFilter === "manual" ? myMeds.filter(x => !x.rxId) : myMeds.filter(x => x.rxId === rxFilter);
@@ -953,7 +992,17 @@ window.app = (function () {
   /* ================= MODULE 3: REAL-LIFE PET CARE TRACKER (NO GAMES/XP) ================= */
   function renderPetsModule() {
     const p = activePet();
-    if (!p) return `<div class="panel">No pet added yet. <button class="btn btn-sm btn-primary" onclick="app.openAddPetModal()">+ Add Pet</button></div>`;
+    if (!p) {
+      return `
+        <div class="panel stack-sm" style="margin-top:12px">
+          <h3 class="section-title">🐾 No pets added yet</h3>
+          <p class="muted" style="margin:0">Track daily meals (prevent double-feeding!), walks, vet vaccinations, supplies, and weight for your dog, cat, bird, or rabbit.</p>
+          <div class="row">
+            <button class="btn btn-primary" onclick="app.openAddPetModal()">+ Add Your First Pet</button>
+          </div>
+        </div>
+      `;
+    }
     const doneCnt = (p.tasks || []).filter(x => x.done).length;
     const dueVac = (p.vaccines || []).filter(v => v.status !== "ok").length;
     const lowSup = (p.supplies || []).filter(s => s.qty <= s.low);
@@ -1071,7 +1120,9 @@ window.app = (function () {
         <div class="row">
           <span class="muted" style="font-weight:700">${esc(t("actingAs"))}</span>
           <select class="compact-select" onchange="app.setActingAs(this.value)">
-            ${state.members.map(m => `<option value="${esc(m.name)}" ${state.actingAs===m.name?'selected':''}>${esc(m.name)}</option>`).join("")}
+            ${state.members.length
+              ? state.members.map(m => `<option value="${esc(m.name)}" ${state.actingAs===m.name?'selected':''}>${esc(m.name)}</option>`).join("")
+              : `<option value="">${esc(currentUser?.displayName || "Family")}</option>`}
           </select>
         </div>
       </div>
@@ -1109,9 +1160,11 @@ window.app = (function () {
             <h3 class="section-title">👨‍👩‍👧 Family Members &amp; Privacy Controls</h3>
             <div class="muted">Everyone sees status ONLY when sharing is ON. Private mood/meal notes stay hidden when toggled.</div>
           </div>
-          <span class="badge badge-primary">${currentUser ? esc(currentUser.email || "Signed In") : "Preview Mode"}</span>
+          <span class="badge badge-primary">${currentUser ? esc(currentUser.email || "Signed In") : "Not Signed In"}</span>
         </div>
-        <div class="grid-3">
+        ${state.members.length === 0
+          ? `<div class="muted" style="padding:10px 12px;border-radius:12px;border:1px dashed var(--border);background:var(--tile-sky)">🌱 No family members added yet. Add your first member right below to start fresh!</div>`
+          : `<div class="grid-3">
           ${state.members.map(mem => {
             const lbp = (mem.bpLogs || []).slice().sort((a, b) => b.ts - a.ts)[0];
             const lsg = (mem.sugarLogs || []).slice().sort((a, b) => b.ts - a.ts)[0];
@@ -1147,11 +1200,11 @@ window.app = (function () {
                 </div>
               </div>`;
           }).join("")}
-        </div>
+        </div>`}
         <div class="form-grid-4" style="padding-top:8px">
           <input id="fm-name" type="text" maxlength="120" placeholder="Member name (e.g. Rohan)"/>
           <input id="fm-role" type="text" maxlength="120" placeholder="Role (e.g. Son / Wellness)"/>
-          <input id="fm-phone" type="tel" maxlength="32" placeholder="Phone number"/>
+          <input id="fm-phone" type="tel" maxlength="32" placeholder="Phone number (optional)"/>
           <button class="btn btn-primary" onclick="app.addMember()">+ Add Member</button>
         </div>
       </div>
@@ -1165,7 +1218,7 @@ window.app = (function () {
             <button class="btn btn-sm" onclick="app.exportJson()">⬇ Export Backup (JSON)</button>
             <button class="btn btn-sm" onclick="app.exportCsv()">⬇ Export Vitals (CSV)</button>
             <label class="btn btn-sm">⬆ Import JSON <input type="file" accept=".json,application/json" class="hidden" onchange="app.importJson(event)"/></label>
-            <button class="btn btn-danger btn-sm" onclick="app.resetDemoData()">Reset Sample Data</button>
+            <button class="btn btn-danger btn-sm" onclick="app.openClearAllModal()">🗑️ Clear All Data</button>
           </div>
         </div>
 
@@ -1175,7 +1228,9 @@ window.app = (function () {
             <button class="btn btn-sm btn-primary" onclick="app.testAlert()">Test Alert</button>
           </div>
           <div class="muted">${serverFeatures.hasTelegram ? "Instant family alert messaging is active." : "Alerts are saved to your family log. Pair with 1-tap WhatsApp & Call."}</div>
-          ${(state.alertLog || []).slice(0, 4).map(a => `<div class="list-item"><span style="font-size:12.5px">${esc(a.text)}</span><span class="muted">${fmtDate(a.ts)}</span></div>`).join("")}
+          ${(state.alertLog || []).length
+            ? (state.alertLog || []).slice(0, 4).map(a => `<div class="list-item"><span style="font-size:12.5px">${esc(a.text)}</span><span class="muted">${fmtDate(a.ts)}</span></div>`).join("")
+            : `<div class="muted" style="font-size:12.5px">No alerts logged yet.</div>`}
         </div>
       </div>
     `;
@@ -1184,7 +1239,16 @@ window.app = (function () {
   /* ================= PRINT-ONLY DOCTOR SUMMARY (NO PET INFO) ================= */
   function renderPrintSummary() {
     const m = activeMember();
-    if (!m) return;
+    if (!m) {
+      document.getElementById("print-summary").innerHTML = `
+        <div style="border-bottom:2px solid #0f5c6e;padding-bottom:10px;margin-bottom:12px">
+          <h1 style="margin:0;color:#0f5c6e;font-size:20px">Sanjivo — Doctor Visit Summary</h1>
+          <div style="font-size:12px;color:#555">Generated: ${new Date().toLocaleDateString("en-IN")}</div>
+        </div>
+        <p style="font-size:13px;color:#555">No family member added yet. Add a member and log readings to print a doctor summary.</p>
+      `;
+      return;
+    }
     const myMeds = state.medicines.filter(x => x.memberId === m.id);
     const lbp = (m.bpLogs || []).slice().sort((a, b) => b.ts - a.ts).slice(0, 5);
     const lsg = (m.sugarLogs || []).slice().sort((a, b) => b.ts - a.ts).slice(0, 5);
@@ -1288,7 +1352,7 @@ window.app = (function () {
     speakStatus: () => {
       if (!("speechSynthesis" in window)) return toast("Voice readout not supported on this browser.");
       const m = activeMember();
-      if (!m) return;
+      if (!m) return toast("Add a family member first.");
       const lbp = (m.bpLogs || []).slice().sort((a, b) => b.ts - a.ts)[0];
       const myMeds = state.medicines.filter(x => x.memberId === m.id);
       const taken = myMeds.filter(x => x.status === "taken").length;
@@ -1644,12 +1708,14 @@ window.app = (function () {
       });
     },
     addManualMed: async () => {
+      const m = activeMember();
+      if (!m) return toast("Add a family member first.");
       const name = document.getElementById("nm-name").value.trim();
       if (!name) return toast("Enter medicine name.");
       if (!(await requireSignIn())) return;
       const md = {
         id: cloud.docIdForUser(currentUser.uid, "med_" + Date.now()),
-        memberId: state.activeMemberId,
+        memberId: m.id,
         rxId: null,
         name,
         form: document.getElementById("nm-form").value,
@@ -1669,10 +1735,11 @@ window.app = (function () {
     togglePetTask: async id => {
       if (!(await requireSignIn())) return;
       const p = activePet();
+      if (!p) return;
       const tk = (p.tasks || []).find(x => x.id === id);
       if (!tk) return;
       tk.done = !tk.done;
-      tk.doneBy = tk.done ? state.actingAs : "";
+      tk.doneBy = tk.done ? (state.actingAs || currentUser?.displayName || "Family") : "";
       tk.doneAt = tk.done ? fmtTimeNow() : "";
       await savePetSafe(p);
       render();
@@ -1757,8 +1824,8 @@ window.app = (function () {
             <div><label class="field-label">Age</label><input id="np-age" type="text" placeholder="e.g. 3 yrs"/></div>
           </div>
           <div class="form-grid-2">
-            <div><label class="field-label">Vet Name</label><input id="np-vet" type="text" placeholder="Dr. Joshi Vet"/></div>
-            <div><label class="field-label">Vet Phone</label><input id="np-phone" type="tel" placeholder="9820011223"/></div>
+            <div><label class="field-label">Vet Name</label><input id="np-vet" type="text" placeholder="e.g. City Pet Clinic"/></div>
+            <div><label class="field-label">Vet Phone (optional)</label><input id="np-phone" type="tel" placeholder="e.g. 98XXXXXXXX"/></div>
           </div>
           <button class="btn btn-primary" onclick="app.saveNewPet()">+ Save Pet</button>
         </div>`;
@@ -1779,7 +1846,7 @@ window.app = (function () {
         breed: document.getElementById("np-breed").value.trim() || type,
         age: document.getElementById("np-age").value.trim() || "1 yr",
         vetName: document.getElementById("np-vet").value.trim() || "Family Vet",
-        vetPhone: document.getElementById("np-phone").value.trim() || "9820011223",
+        vetPhone: document.getElementById("np-phone").value.trim() || "",
         photo: avatar,
         tasks: [{ id: "tk_" + Date.now(), category: "Feeding", title: "Daily Meal", time: "8:00 AM", done: false, doneBy: "", doneAt: "" }],
         vaccines: [],
@@ -1809,11 +1876,11 @@ window.app = (function () {
         <div class="stack-sm">
           <div class="row-between"><h3 class="section-title">Edit Family Member</h3><button class="btn btn-sm" onclick="app.closeModal()">Close</button></div>
           <div class="form-grid-2">
-            <div><label class="field-label">Full Name</label><input id="em-name" type="text" maxlength="120" value="${esc(mem.name)}" placeholder="e.g. Ramesh (Dad)"/></div>
+            <div><label class="field-label">Full Name</label><input id="em-name" type="text" maxlength="120" value="${esc(mem.name)}" placeholder="e.g. Rohan (Self)"/></div>
             <div><label class="field-label">Role / Condition</label><input id="em-role" type="text" maxlength="120" value="${esc(mem.role || "")}" placeholder="e.g. Parent • BP & Sugar"/></div>
           </div>
           <div class="form-grid-2">
-            <div><label class="field-label">Phone Number</label><input id="em-phone" type="tel" maxlength="32" value="${esc(mem.phone || "")}" placeholder="e.g. 9820011223"/></div>
+            <div><label class="field-label">Phone Number</label><input id="em-phone" type="tel" maxlength="32" value="${esc(mem.phone || "")}" placeholder="e.g. 98XXXXXXXX"/></div>
             <div><label class="field-label">Height (cm)</label><input id="em-height" type="number" min="30" max="260" step="0.5" value="${esc(mem.heightCm || 165)}"/></div>
           </div>
           <div class="row">
@@ -1849,9 +1916,6 @@ window.app = (function () {
     openDeleteMemberModal: id => {
       const mem = state.members.find(x => x.id === id);
       if (!mem) return;
-      if (state.members.length <= 1) {
-        return toast("Keep at least one family member in Sanjivo.");
-      }
       const rxCnt = state.prescriptions.filter(r => r.memberId === id).length;
       const medCnt = state.medicines.filter(m => m.memberId === id).length;
       const extra = (rxCnt || medCnt)
@@ -1870,10 +1934,6 @@ window.app = (function () {
       document.getElementById("modal-root").classList.remove("hidden");
     },
     confirmDeleteMember: async id => {
-      if (state.members.length <= 1) {
-        app.closeModal();
-        return toast("Keep at least one family member in Sanjivo.");
-      }
       const mem = state.members.find(x => x.id === id);
       if (!mem) return;
       if (!(await requireSignIn())) return;
@@ -1888,13 +1948,13 @@ window.app = (function () {
       state.prescriptions = state.prescriptions.filter(r => r.memberId !== id);
       state.medicines = state.medicines.filter(m => m.memberId !== id);
       let settingsChanged = false;
-      if (state.activeMemberId === id && state.members[0]) {
-        state.activeMemberId = state.members[0].id;
+      if (state.activeMemberId === id) {
+        state.activeMemberId = state.members[0] ? state.members[0].id : "";
         rxFilter = "all";
         settingsChanged = true;
       }
-      if (state.actingAs === mem.name && state.members[0]) {
-        state.actingAs = state.members[0].name;
+      if (state.actingAs === mem.name) {
+        state.actingAs = state.members[0] ? state.members[0].name : "";
         settingsChanged = true;
       }
       if (settingsChanged) await saveSettingsSafe();
@@ -1902,22 +1962,24 @@ window.app = (function () {
       render();
       toast(`${mem.name} removed.`);
     },
-    addMember: async () => {
-      const name = document.getElementById("fm-name").value.trim().slice(0, 120);
-      if (!name) return toast("Enter family member name.");
+    createMemberRecord: async (name, role, phone, rawHeight) => {
+      const cleanName = String(name || "").trim().slice(0, 120);
+      if (!cleanName) return toast("Enter family member name.");
       if (!(await requireSignIn())) return;
+      const hNum = parseFloat(rawHeight);
+      const heightCm = (!isNaN(hNum) && hNum >= 1 && hNum <= 300) ? hNum : 165;
       const mem = {
         id: cloud.docIdForUser(currentUser.uid, "m_" + Date.now()),
-        name,
-        role: document.getElementById("fm-role").value.trim().slice(0, 120) || "Family • Wellness",
-        phone: document.getElementById("fm-phone").value.trim().slice(0, 32) || "",
-        heightCm: 165,
+        name: cleanName,
+        role: String(role || "").trim().slice(0, 120) || "Family • Wellness",
+        phone: String(phone || "").trim().slice(0, 32) || "",
+        heightCm,
         shareVitals: true,
         hideMoodNotes: true,
         goals: { water: 8, steps: 6000, bpSys: 140, bpDia: 90, fastingSugar: 126, postMealSugar: 180 },
-        daily: { water: 0, steps: 0, sleepHrs: 7, mood: "Calm", mealNote: "", src: "manual" },
-        vitals: { spo2: 98, pulse: 72, temp: 98.4, weight: 65, src: "manual" },
-        weightHistory: [{ date: "Today", val: 65 }],
+        daily: { water: 0, steps: 0, sleepHrs: 0, mood: "Calm", mealNote: "", src: "manual" },
+        vitals: { spo2: 98, pulse: 72, temp: 98.4, weight: 0, src: "manual" },
+        weightHistory: [],
         bpLogs: [],
         sugarLogs: [],
         labs: [],
@@ -1925,13 +1987,31 @@ window.app = (function () {
       };
       await saveMemberSafe(mem);
       state.activeMemberId = mem.id;
+      if (!state.actingAs) state.actingAs = mem.name;
       await saveSettingsSafe();
       render();
-      toast(`${name} added!`);
+      toast(`${cleanName} added!`);
+    },
+    addMemberFromWelcome: async () => {
+      await app.createMemberRecord(
+        document.getElementById("wf-name")?.value,
+        document.getElementById("wf-role")?.value,
+        document.getElementById("wf-phone")?.value,
+        document.getElementById("wf-height")?.value
+      );
+    },
+    addMember: async () => {
+      await app.createMemberRecord(
+        document.getElementById("fm-name")?.value,
+        document.getElementById("fm-role")?.value,
+        document.getElementById("fm-phone")?.value,
+        165
+      );
     },
     sendAlertNow: async msg => {
       if (!(await requireSignIn())) return;
       const m = activeMember();
+      if (!m) return toast("Add a family member first.");
       if (!m.shareVitals) {
         return toast("Sharing is turned off for " + m.name + ".");
       }
@@ -1968,18 +2048,40 @@ window.app = (function () {
       };
       reader.readAsText(file);
     },
-    resetDemoData: async () => {
+    openClearAllModal: () => {
+      document.getElementById("modal-card").innerHTML = `
+        <div class="stack-sm">
+          <div class="row-between"><h3 class="section-title">Clear All Data?</h3><button class="btn btn-sm" onclick="app.closeModal()">Close</button></div>
+          <p class="muted" style="margin:0">This permanently removes all family members, blood pressure/sugar logs, lab reports, prescriptions, medicines, pets, and alerts so Sanjivo starts completely fresh.</p>
+          <p class="muted" style="margin:0"><strong>Tip:</strong> Download a JSON backup first if you want to keep a copy.</p>
+          <p class="muted" style="margin:0;color:var(--danger)"><strong>This cannot be undone.</strong></p>
+          <div class="row" style="padding-top:4px">
+            <button class="btn btn-danger" style="flex:1" onclick="app.confirmClearAllData()">🗑️ Yes, Clear Everything</button>
+            <button class="btn" onclick="app.closeModal()">Cancel</button>
+          </div>
+        </div>`;
+      document.getElementById("modal-root").classList.remove("hidden");
+    },
+    confirmClearAllData: async () => {
       draftOcr = null;
       draftCsv = null;
       rxFilter = "all";
       if (!currentUser) {
         state = window.createSeedState();
+        app.closeModal();
         render();
-        return toast("Sample preview reset!");
+        return toast("All local data cleared!");
       }
-      toast("Resetting sample data in your account...");
-      await cloud.replaceAccountData(currentUser.uid, window.createSeedState());
-      toast("Sample data reset!");
+      try {
+        toast("Clearing all data in your account...");
+        await cloud.clearAccountData(currentUser.uid);
+        state = window.createSeedState();
+        app.closeModal();
+        render();
+        toast("Sanjivo is now fresh and ready!");
+      } catch (e) {
+        toast("Could not clear all data — please try again.");
+      }
     },
     openImageModal: (src, title) => {
       document.getElementById("modal-card").innerHTML = `<div class="stack-sm"><div class="row-between"><strong>${esc(title || "Preview")}</strong><button class="btn btn-sm" onclick="app.closeModal()">Close</button></div><img src="${esc(src)}" alt="${esc(title)}" style="width:100%;height:auto;border-radius:14px;border:1px solid var(--border)"/></div>`;

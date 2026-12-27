@@ -12,6 +12,7 @@ import {
   doc,
   query,
   where,
+  getDoc,
   getDocs,
   setDoc,
   deleteDoc,
@@ -200,27 +201,22 @@ function docIdForUser(uid) {
   return `${uid}_${randomId()}`;
 }
 
-async function seedAccountIfEmpty(uid, seedState) {
-  const membersSnap = await getDocs(query(collection(db, "members"), where("ownerId", "==", uid))).catch(err =>
-    handleFirestoreError(err, OperationType.LIST, "members")
-  );
-  if (!membersSnap.empty) return false;
-
+async function writeAccountState(uid, stateData) {
   const batch = writeBatch(db);
   const now = Date.now();
   const memberIdMap = {};
   const rxIdMap = {};
   const petIdMap = {};
 
-  (seedState.members || []).forEach(m => {
-    const newId = docIdForUser(uid, m.id);
+  (stateData.members || []).forEach(m => {
+    const newId = docIdForUser(uid);
     memberIdMap[m.id] = newId;
     const { id: _old, ...rest } = m;
     batch.set(doc(db, "members", newId), stripUndefined({ ...rest, ownerId: uid, updatedAt: now }));
   });
 
-  (seedState.prescriptions || []).forEach(rx => {
-    const newId = docIdForUser(uid, rx.id);
+  (stateData.prescriptions || []).forEach(rx => {
+    const newId = docIdForUser(uid);
     rxIdMap[rx.id] = newId;
     const { id: _old, ...rest } = rx;
     batch.set(doc(db, "prescriptions", newId), stripUndefined({
@@ -231,20 +227,20 @@ async function seedAccountIfEmpty(uid, seedState) {
     }));
   });
 
-  (seedState.medicines || []).forEach(md => {
-    const newId = docIdForUser(uid, md.id);
+  (stateData.medicines || []).forEach(md => {
+    const newId = docIdForUser(uid);
     const { id: _old, ...rest } = md;
     batch.set(doc(db, "medicines", newId), stripUndefined({
       ...rest,
       memberId: memberIdMap[md.memberId] || md.memberId,
-      rxId: md.rxId ? (rxIdMap[md.rxId] || md.rxId) : null,
+      rxId: md.rxId ? (rxIdMap[md.rxId] || null) : null,
       ownerId: uid,
       updatedAt: now
     }));
   });
 
-  (seedState.pets || []).forEach(pt => {
-    const newId = docIdForUser(uid, pt.id);
+  (stateData.pets || []).forEach(pt => {
+    const newId = docIdForUser(uid);
     petIdMap[pt.id] = newId;
     const { id: _old, ...rest } = pt;
     batch.set(doc(db, "pets", newId), stripUndefined({ ...rest, ownerId: uid, updatedAt: now }));
@@ -252,20 +248,46 @@ async function seedAccountIfEmpty(uid, seedState) {
 
   batch.set(doc(db, "familySettings", uid), stripUndefined({
     ownerId: uid,
-    familyId: seedState.familyId || "fam_01",
-    lang: seedState.lang || "en",
-    seniorMode: Boolean(seedState.seniorMode),
-    theme: seedState.theme || "auto",
-    activeMemberId: memberIdMap[seedState.activeMemberId] || Object.values(memberIdMap)[0] || "",
-    actingAs: seedState.actingAs || "Priya (Self)",
-    activePetId: petIdMap[seedState.activePetId] || Object.values(petIdMap)[0] || "",
+    familyId: stateData.familyId || "fam_01",
+    lang: stateData.lang || "en",
+    seniorMode: Boolean(stateData.seniorMode),
+    theme: stateData.theme || "auto",
+    activeMemberId: memberIdMap[stateData.activeMemberId] || Object.values(memberIdMap)[0] || "",
+    actingAs: stateData.actingAs || "",
+    activePetId: petIdMap[stateData.activePetId] || Object.values(petIdMap)[0] || "",
     updatedAt: now
   }));
 
   try {
     await batch.commit();
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, "seedAccount");
+    handleFirestoreError(err, OperationType.WRITE, "writeAccountState");
+  }
+  return true;
+}
+
+async function seedAccountIfEmpty(uid, defaults) {
+  const settingsRef = doc(db, "familySettings", uid);
+  const snap = await getDoc(settingsRef).catch(err =>
+    handleFirestoreError(err, OperationType.GET, `familySettings/${uid}`)
+  );
+  if (snap.exists()) return false;
+
+  const base = defaults || {};
+  try {
+    await setDoc(settingsRef, stripUndefined({
+      ownerId: uid,
+      familyId: base.familyId || "fam_01",
+      lang: base.lang || "en",
+      seniorMode: Boolean(base.seniorMode),
+      theme: base.theme || "auto",
+      activeMemberId: "",
+      actingAs: "",
+      activePetId: "",
+      updatedAt: Date.now()
+    }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `familySettings/${uid}`);
   }
   return true;
 }
@@ -337,21 +359,47 @@ async function savePet(uid, pet) {
   return docId;
 }
 
-async function replaceAccountData(uid, nextState) {
-  const colNames = ["members", "prescriptions", "medicines", "pets"];
-  const delBatch = writeBatch(db);
+async function deleteAllUserDocs(uid, colNames) {
+  const refs = [];
   for (const colName of colNames) {
     const snap = await getDocs(query(collection(db, colName), where("ownerId", "==", uid))).catch(err =>
       handleFirestoreError(err, OperationType.LIST, colName)
     );
-    snap.forEach(d => delBatch.delete(d.ref));
+    snap.forEach(d => refs.push(d.ref));
   }
+  for (let i = 0; i < refs.length; i += 450) {
+    const batch = writeBatch(db);
+    refs.slice(i, i + 450).forEach(ref => batch.delete(ref));
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, "deleteAllUserDocs");
+    }
+  }
+}
+
+async function replaceAccountData(uid, nextState) {
+  await deleteAllUserDocs(uid, ["members", "prescriptions", "medicines", "pets"]);
+  await writeAccountState(uid, nextState);
+}
+
+async function clearAccountData(uid) {
+  await deleteAllUserDocs(uid, ["members", "prescriptions", "medicines", "pets", "alerts"]);
   try {
-    await delBatch.commit();
+    await setDoc(doc(db, "familySettings", uid), stripUndefined({
+      ownerId: uid,
+      familyId: "fam_01",
+      lang: "en",
+      seniorMode: false,
+      theme: "auto",
+      activeMemberId: "",
+      actingAs: "",
+      activePetId: "",
+      updatedAt: Date.now()
+    }));
   } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, "replaceAccountData");
+    handleFirestoreError(err, OperationType.WRITE, `familySettings/${uid}`);
   }
-  await seedAccountIfEmpty(uid, nextState);
 }
 
 async function triggerOcr(mode, imageBase64, mimeType, textContent) {
@@ -457,6 +505,7 @@ window.SanjivoCloud = {
   savePet,
   deleteMemberWithRecords,
   replaceAccountData,
+  clearAccountData,
   docIdForUser,
   triggerOcr,
   triggerAlert,
