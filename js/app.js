@@ -330,7 +330,6 @@ window.app = (function () {
     document.getElementById("lbl-speak").textContent = t("speakStatus");
     document.getElementById("lbl-pdf").textContent = t("printPdf");
     document.getElementById("lbl-disclaimer").textContent = t("disclaimer");
-    document.getElementById("lbl-call108").textContent = t("call108");
   }
 
   function renderNav() {
@@ -546,7 +545,6 @@ window.app = (function () {
           <button class="btn btn-sm btn-primary" data-alert="${esc(issues.join(", "))}" onclick="app.sendAlertNow(this.dataset.alert)">🔔 Log &amp; Alert Family</button>
           <a class="btn btn-sm btn-wa" href="https://wa.me/?text=${waAlert}" target="_blank" rel="noopener noreferrer">💬 Share WhatsApp</a>
           <a class="btn btn-sm btn-call" href="tel:${esc(m.phone)}">📞 Call ${esc(m.name.split(" ")[0])}</a>
-          <a class="btn btn-sm btn-danger" href="tel:108">🚑 ${esc(t("call108"))}</a>
         </div>
       </div>` : "";
 
@@ -1835,7 +1833,7 @@ window.app = (function () {
       const oldName = mem.name;
       mem.name = name;
       mem.role = document.getElementById("em-role").value.trim().slice(0, 120) || "Family • Wellness";
-      mem.phone = document.getElementById("em-phone").value.trim().slice(0, 32) || "108";
+      mem.phone = document.getElementById("em-phone").value.trim().slice(0, 32) || "";
       if (!isNaN(rawHeight) && rawHeight >= 1 && rawHeight <= 300) {
         mem.heightCm = rawHeight;
       }
@@ -1912,7 +1910,7 @@ window.app = (function () {
         id: cloud.docIdForUser(currentUser.uid, "m_" + Date.now()),
         name,
         role: document.getElementById("fm-role").value.trim().slice(0, 120) || "Family • Wellness",
-        phone: document.getElementById("fm-phone").value.trim().slice(0, 32) || "108",
+        phone: document.getElementById("fm-phone").value.trim().slice(0, 32) || "",
         heightCm: 165,
         shareVitals: true,
         hideMoodNotes: true,
