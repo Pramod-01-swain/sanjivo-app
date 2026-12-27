@@ -1,0 +1,142 @@
+{
+  "entities": {
+    "FamilySettings": {
+      "title": "Family Settings",
+      "description": "Per-account UI preferences and active switcher selections for Sanjivo.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Firebase Auth UID of the account owner.", "maxLength": 128 },
+        "familyId": { "type": "string", "description": "Display family identifier.", "maxLength": 64 },
+        "lang": { "type": "string", "enum": ["en", "hi", "mr", "ta", "bn"] },
+        "seniorMode": { "type": "boolean" },
+        "theme": { "type": "string", "enum": ["auto", "light", "dark"] },
+        "activeMemberId": { "type": "string", "maxLength": 128 },
+        "actingAs": { "type": "string", "maxLength": 120 },
+        "activePetId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["ownerId", "lang", "seniorMode", "theme"]
+    },
+    "FamilyMember": {
+      "title": "Family Member",
+      "description": "A human family member profile with wellness goals, BP/sugar logs, home vitals, labs, and screenings.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "heightCm": { "type": "number" },
+        "shareVitals": { "type": "boolean" },
+        "hideMoodNotes": { "type": "boolean" },
+        "goals": { "type": "object" },
+        "daily": { "type": "object" },
+        "vitals": { "type": "object" },
+        "weightHistory": { "type": "array" },
+        "bpLogs": { "type": "array" },
+        "sugarLogs": { "type": "array" },
+        "labs": { "type": "array" },
+        "screenings": { "type": "array" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["ownerId", "name", "shareVitals", "hideMoodNotes"]
+    },
+    "Prescription": {
+      "title": "Prescription",
+      "description": "A confirmed doctor prescription record belonging to a family member.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "memberId": { "type": "string", "maxLength": 128 },
+        "doctor": { "type": "string", "maxLength": 120 },
+        "specialty": { "type": "string", "maxLength": 120 },
+        "date": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["draft", "confirmed"] },
+        "photo": { "type": "string" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["ownerId", "memberId", "doctor", "specialty", "status"]
+    },
+    "Medicine": {
+      "title": "Medicine",
+      "description": "A medicine schedule entry in a family member's Morning/Afternoon/Night pillbox.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "memberId": { "type": "string", "maxLength": 128 },
+        "rxId": { "type": ["string", "null"], "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 140 },
+        "form": { "type": "string", "maxLength": 40 },
+        "slot": { "type": "string", "enum": ["Morning", "Afternoon", "Night"] },
+        "time": { "type": "string", "maxLength": 32 },
+        "freq": { "type": "string", "maxLength": 80 },
+        "note": { "type": "string", "maxLength": 240 },
+        "stock": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "taken", "snoozed", "missed"] },
+        "photo": { "type": "string" },
+        "photoVerified": { "type": "boolean" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["ownerId", "memberId", "name", "slot", "status", "stock"]
+    },
+    "Pet": {
+      "title": "Family Pet",
+      "description": "A real-life family pet profile with daily tasks, vet vaccines, supplies, grooming, and weights.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 80 },
+        "type": { "type": "string", "maxLength": 40 },
+        "breed": { "type": "string", "maxLength": 100 },
+        "age": { "type": "string", "maxLength": 40 },
+        "vetName": { "type": "string", "maxLength": 120 },
+        "vetPhone": { "type": "string", "maxLength": 32 },
+        "photo": { "type": "string" },
+        "tasks": { "type": "array" },
+        "vaccines": { "type": "array" },
+        "supplies": { "type": "array" },
+        "grooming": { "type": "array" },
+        "weights": { "type": "array" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["ownerId", "name", "type"]
+    },
+    "AlertEvent": {
+      "title": "Alert Event",
+      "description": "A logged family health or medicine alert event.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "text": { "type": "string", "maxLength": 500 },
+        "ts": { "type": "number" }
+      },
+      "required": ["ownerId", "text", "ts"]
+    }
+  },
+  "firestore": {
+    "/familySettings/{settingsId}": {
+      "schema": "FamilySettings",
+      "description": "One document per signed-in user (ID equals user UID) storing UI preferences and active selections."
+    },
+    "/members/{memberId}": {
+      "schema": "FamilyMember",
+      "description": "Top-level family member documents scoped by ownerId."
+    },
+    "/prescriptions/{rxId}": {
+      "schema": "Prescription",
+      "description": "Top-level prescription documents scoped by ownerId."
+    },
+    "/medicines/{medId}": {
+      "schema": "Medicine",
+      "description": "Top-level medicine schedule documents scoped by ownerId."
+    },
+    "/pets/{petId}": {
+      "schema": "Pet",
+      "description": "Top-level real-life pet care documents scoped by ownerId."
+    },
+    "/alerts/{alertId}": {
+      "schema": "AlertEvent",
+      "description": "Top-level health/medicine alert log entries scoped by ownerId."
+    }
+  }
+}

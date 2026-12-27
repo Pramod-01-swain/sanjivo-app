@@ -1,0 +1,15 @@
+{
+  "name": "sanjivo-app",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Sanjivo — Calm Family Health Manager, Multi-Rx Medicine Reminder & Real-Life Pet Care Tracker",
+  "scripts": {
+    "build": "bun build src/firebase-client.js --outfile=js/firebase-bundle.js --target=browser --format=iife --minify",
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "firebase": "^12.0.0",
+    "firebase-admin": "^13.4.0"
+  }
+}
