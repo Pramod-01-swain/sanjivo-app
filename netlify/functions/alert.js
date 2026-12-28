@@ -3,24 +3,32 @@
 // Paid WhatsApp Business API & Twilio are intentionally NOT used.
 // Never returns TELEGRAM_BOT_TOKEN to the browser.
 
+function json(obj, code = 200) {
+  return {
+    statusCode: code,
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+    body: JSON.stringify(obj)
+  };
+}
+
+function parseBody(event) {
+  const raw = event.body || "{}";
+  const decoded = event.isBase64Encoded ? Buffer.from(raw, "base64").toString("utf8") : raw;
+  return JSON.parse(decoded);
+}
+
 exports.handler = async function (event) {
   if (event.httpMethod !== "POST") {
-    return { statusCode: 405, body: JSON.stringify({ error: "Method not allowed" }) };
+    return json({ sent: false, reason: "Method not allowed" }, 405);
   }
 
   const token = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
   let chatId = (process.env.TELEGRAM_DEFAULT_CHAT_ID || "").trim();
 
-  const json = (obj, code = 200) => ({
-    statusCode: code,
-    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
-    body: JSON.stringify(obj)
-  });
-
   try {
-    const { memberName, text, shareVitals, action } = JSON.parse(event.body || "{}");
+    const { memberName, text, shareVitals, action } = parseBody(event);
 
-    if (action !== "test" && !shareVitals) {
+    if (action !== "test" && action !== "find_chat" && !shareVitals) {
       return json({ sent: false, reason: "Sharing is turned off by this member's privacy setting." });
     }
 
@@ -39,9 +47,16 @@ exports.handler = async function (event) {
       const updRes = await fetch(`https://api.telegram.org/bot${token}/getUpdates`);
       const updData = await updRes.json().catch(() => null);
       if (!updRes.ok || !updData || !updData.ok) {
+        const desc = (updData && updData.description) || `Telegram rejected token (HTTP ${updRes.status}).`;
+        if (updRes.status === 409 || /webhook/i.test(desc)) {
+          return json({
+            sent: false,
+            reason: "A Telegram webhook is active on this bot, so auto-detect can't read updates. Set TELEGRAM_DEFAULT_CHAT_ID in Netlify (or clear the webhook with /deleteWebhook)."
+          });
+        }
         return json({
           sent: false,
-          reason: (updData && updData.description) || `Telegram rejected token (HTTP ${updRes.status}). Check TELEGRAM_BOT_TOKEN in Netlify.`
+          reason: `${desc} Check TELEGRAM_BOT_TOKEN in Netlify.`
         });
       }
       const results = Array.isArray(updData.result) ? updData.result : [];
@@ -72,10 +87,14 @@ exports.handler = async function (event) {
     const data = await res.json().catch(() => null);
 
     if (!res.ok || !data || !data.ok) {
+      const desc = (data && data.description) || `Telegram sendMessage failed (HTTP ${res.status}).`;
+      const hint = /chat not found|bot was blocked|initiate conversation/i.test(desc)
+        ? " Open your bot in Telegram, tap Start, send 'Hi', and verify TELEGRAM_DEFAULT_CHAT_ID."
+        : "";
       return json({
         sent: false,
         chatId: autoDetectedChatId || chatId,
-        reason: (data && data.description) || `Telegram sendMessage failed (HTTP ${res.status}).`
+        reason: desc + hint
       });
     }
 

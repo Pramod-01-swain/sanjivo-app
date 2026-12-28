@@ -2,6 +2,9 @@
 -- Sanjivo — Complete 12-Table Supabase Schema (PostgreSQL)
 -- Run ONCE inside Supabase Dashboard -> SQL Editor -> New Query -> Run
 -- Storage: Create a PRIVATE bucket named "sanjivo-docs" for photos.
+-- Auth: Set Site URL & Redirect URLs to your Netlify URL under
+--       Authentication -> URL Configuration (needed for Google/Email login).
+-- Note: source values use 'manual', 'csv_import', or 'device_ocr'.
 -- =====================================================================
 
 -- ---------------- MODULE 1: PERSONAL HEALTH MANAGER (5 TABLES) ----------------

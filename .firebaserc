@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "lofty-chemist-ptpdm",
+    "production": "lofty-chemist-ptpdm"
+  }
+}

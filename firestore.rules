@@ -1,0 +1,282 @@
+rules_version = '2';
+
+// Assumed Data Model (flat top-level owner-scoped collections):
+// - familySettings/{settingsId} (ID == Firebase Auth UID): ownerId, familyId, lang, seniorMode, theme, activeMemberId, actingAs, activePetId, updatedAt
+// - members/{memberId} (ID starts with owner UID + '_'): ownerId, name, role, phone, heightCm, shareVitals, hideMoodNotes, goals, daily, vitals, weightHistory, bpLogs, sugarLogs, labs, screenings, updatedAt
+// - prescriptions/{rxId} (ID starts with owner UID + '_'): ownerId, memberId (must be owned member), doctor, specialty, date, status, photo, updatedAt
+// - medicines/{medId} (ID starts with owner UID + '_'): ownerId, memberId (must be owned member), rxId (null or owned prescription), name, form, slot, time, freq, note, stock, status, photo, photoVerified, updatedAt
+// - pets/{petId} (ID starts with owner UID + '_'): ownerId, name, type, breed, age, vetName, vetPhone, photo, tasks, vaccines, supplies, grooming, weights, updatedAt
+// - alerts/{alertId}: ownerId, text, ts (server-written via Admin SDK POST /api/alert)
+//
+// Access Matrix:
+// - familySettings: get, create, update, delete -> owner only (settingsId == request.auth.uid); list -> denied
+// - members, prescriptions, medicines, pets: get, list, delete -> owner only (ownerId == request.auth.uid); create -> authenticated + full-UID doc ID prefix + ownerId == request.auth.uid + parent ownership (existsAfter/getAfter) + strict schema; update -> owner only + immutable ownerId and parent IDs + strict schema
+// - alerts: get, list, delete -> owner only (ownerId == request.auth.uid); create, update -> denied (server Admin SDK only)
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && resource.data.get('ownerId', '') == request.auth.uid;
+    }
+
+    function isOwnedDocId(docId) {
+      return docId is string
+        && docId.size() > request.auth.uid.size() + 8
+        && docId.size() <= 128
+        && docId[0:request.auth.uid.size() + 1] == request.auth.uid + '_';
+    }
+
+    function isOwnedMemberAfter(memberId) {
+      return memberId is string
+        && memberId.size() >= 1 && memberId.size() <= 128
+        && existsAfter(/databases/$(database)/documents/members/$(memberId))
+        && getAfter(/databases/$(database)/documents/members/$(memberId)).data.get('ownerId', '') == request.auth.uid;
+    }
+
+    function isOwnedRxAfter(rxId) {
+      return rxId is string
+        && rxId.size() >= 1 && rxId.size() <= 128
+        && existsAfter(/databases/$(database)/documents/prescriptions/$(rxId))
+        && getAfter(/databases/$(database)/documents/prescriptions/$(rxId)).data.get('ownerId', '') == request.auth.uid;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isOptString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptNullableId(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() >= 1 && data[key].size() <= maxLen);
+    }
+
+    function isOptNumber(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function isOptTimestampMs(data, key) {
+      return !(key in data) || (data[key] is number && data[key] > 0 && data[key] <= 9999999999999);
+    }
+
+    function isOptBool(data, key) {
+      return !(key in data) || data[key] is bool;
+    }
+
+    function isOptList(data, key, maxItems) {
+      return !(key in data) || (data[key] is list && data[key].size() <= maxItems);
+    }
+
+    function isOptPhoto(data) {
+      return !('photo' in data)
+        || data.photo == ''
+        || (data.photo is string
+            && data.photo.size() <= 450000
+            && data.photo.matches('^data:image/(png|jpeg|jpg|webp|gif|svg[+]xml);.*'));
+    }
+
+    function isValidGoals(g) {
+      return g is map
+        && hasOnlyAllowedFields(g, ['water', 'steps', 'bpSys', 'bpDia', 'fastingSugar', 'postMealSugar'])
+        && g.water is int && g.water >= 1 && g.water <= 30
+        && g.steps is int && g.steps >= 100 && g.steps <= 100000
+        && g.bpSys is int && g.bpSys >= 60 && g.bpSys <= 260
+        && g.bpDia is int && g.bpDia >= 30 && g.bpDia <= 180
+        && g.fastingSugar is int && g.fastingSugar >= 40 && g.fastingSugar <= 500
+        && g.postMealSugar is int && g.postMealSugar >= 40 && g.postMealSugar <= 600;
+    }
+
+    function isValidDaily(d) {
+      return d is map
+        && hasOnlyAllowedFields(d, ['water', 'steps', 'sleepHrs', 'mood', 'mealNote', 'src'])
+        && isOptNumber(d, 'water', 0, 50)
+        && isOptNumber(d, 'steps', 0, 200000)
+        && isOptNumber(d, 'sleepHrs', 0, 24)
+        && isOptString(d, 'mood', 40)
+        && isOptString(d, 'mealNote', 500)
+        && (!('src' in d) || (d.src is string && d.src in ['manual', 'csv', 'csv_import', 'device_ocr']));
+    }
+
+    function isValidVitals(v) {
+      return v is map
+        && hasOnlyAllowedFields(v, ['spo2', 'pulse', 'temp', 'weight', 'src'])
+        && isOptNumber(v, 'spo2', 0, 100)
+        && isOptNumber(v, 'pulse', 0, 260)
+        && isOptNumber(v, 'temp', 80, 115)
+        && isOptNumber(v, 'weight', 0, 400)
+        && (!('src' in v) || (v.src is string && v.src in ['manual', 'csv', 'csv_import', 'device_ocr']));
+    }
+
+    function isValidFamilySettings(data) {
+      return hasRequiredFields(data, ['ownerId', 'lang', 'seniorMode', 'theme'])
+        && hasOnlyAllowedFields(data, ['ownerId', 'familyId', 'lang', 'seniorMode', 'theme', 'activeMemberId', 'actingAs', 'activePetId', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isOptString(data, 'familyId', 64)
+        && data.lang is string && data.lang in ['en', 'hi', 'mr', 'ta', 'bn']
+        && data.seniorMode is bool
+        && data.theme is string && data.theme in ['auto', 'light', 'dark']
+        && isOptString(data, 'activeMemberId', 128)
+        && isOptString(data, 'actingAs', 120)
+        && isOptString(data, 'activePetId', 128)
+        && isOptTimestampMs(data, 'updatedAt');
+    }
+
+    function isValidMember(data) {
+      return hasRequiredFields(data, ['ownerId', 'name', 'shareVitals', 'hideMoodNotes'])
+        && hasOnlyAllowedFields(data, ['ownerId', 'name', 'role', 'phone', 'heightCm', 'shareVitals', 'hideMoodNotes', 'goals', 'daily', 'vitals', 'weightHistory', 'bpLogs', 'sugarLogs', 'labs', 'screenings', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isOptString(data, 'role', 120)
+        && isOptString(data, 'phone', 32)
+        && isOptNumber(data, 'heightCm', 1, 300)
+        && data.shareVitals is bool
+        && data.hideMoodNotes is bool
+        && (!('goals' in data) || isValidGoals(data.goals))
+        && (!('daily' in data) || isValidDaily(data.daily))
+        && (!('vitals' in data) || isValidVitals(data.vitals))
+        && isOptList(data, 'weightHistory', 100)
+        && isOptList(data, 'bpLogs', 300)
+        && isOptList(data, 'sugarLogs', 300)
+        && isOptList(data, 'labs', 50)
+        && isOptList(data, 'screenings', 50)
+        && isOptTimestampMs(data, 'updatedAt');
+    }
+
+    function isValidPrescription(data) {
+      return hasRequiredFields(data, ['ownerId', 'memberId', 'doctor', 'specialty', 'status'])
+        && hasOnlyAllowedFields(data, ['ownerId', 'memberId', 'doctor', 'specialty', 'date', 'status', 'photo', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.memberId is string && data.memberId.size() >= 1 && data.memberId.size() <= 128
+        && data.doctor is string && data.doctor.size() >= 1 && data.doctor.size() <= 120
+        && data.specialty is string && data.specialty.size() >= 1 && data.specialty.size() <= 120
+        && isOptString(data, 'date', 32)
+        && data.status is string && data.status in ['draft', 'confirmed']
+        && isOptPhoto(data)
+        && isOptTimestampMs(data, 'updatedAt');
+    }
+
+    function isValidMedicine(data) {
+      return hasRequiredFields(data, ['ownerId', 'memberId', 'name', 'slot', 'status', 'stock'])
+        && hasOnlyAllowedFields(data, ['ownerId', 'memberId', 'rxId', 'name', 'form', 'slot', 'time', 'freq', 'note', 'stock', 'status', 'photo', 'photoVerified', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.memberId is string && data.memberId.size() >= 1 && data.memberId.size() <= 128
+        && isOptNullableId(data, 'rxId', 128)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+        && (!('form' in data) || (data.form is string && data.form in ['Tablet', 'Cream', 'Drops', 'Syrup', 'Inhaler']))
+        && data.slot is string && data.slot in ['Morning', 'Afternoon', 'Night']
+        && isOptString(data, 'time', 32)
+        && isOptString(data, 'freq', 80)
+        && isOptString(data, 'note', 240)
+        && data.stock is int && data.stock >= 0 && data.stock <= 100000
+        && data.status is string && data.status in ['pending', 'taken', 'snoozed', 'missed']
+        && isOptPhoto(data)
+        && isOptBool(data, 'photoVerified')
+        && isOptTimestampMs(data, 'updatedAt');
+    }
+
+    function isValidPet(data) {
+      return hasRequiredFields(data, ['ownerId', 'name', 'type'])
+        && hasOnlyAllowedFields(data, ['ownerId', 'name', 'type', 'breed', 'age', 'vetName', 'vetPhone', 'photo', 'tasks', 'vaccines', 'supplies', 'grooming', 'weights', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.type is string && data.type.size() >= 1 && data.type.size() <= 40
+        && isOptString(data, 'breed', 100)
+        && isOptString(data, 'age', 40)
+        && isOptString(data, 'vetName', 120)
+        && isOptString(data, 'vetPhone', 32)
+        && isOptPhoto(data)
+        && isOptList(data, 'tasks', 100)
+        && isOptList(data, 'vaccines', 50)
+        && isOptList(data, 'supplies', 50)
+        && isOptList(data, 'grooming', 50)
+        && isOptList(data, 'weights', 100)
+        && isOptTimestampMs(data, 'updatedAt');
+    }
+
+    match /familySettings/{settingsId} {
+      allow get, delete: if isOwner(settingsId);
+      allow list: if false;
+      allow create: if isOwner(settingsId)
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidFamilySettings(request.resource.data);
+      allow update: if isOwner(settingsId)
+        && areImmutableFieldsUnchanged(['ownerId'])
+        && isValidFamilySettings(request.resource.data);
+    }
+
+    match /members/{memberId} {
+      allow get, list, delete: if isDocOwner();
+      allow create: if isAuthenticated()
+        && isOwnedDocId(memberId)
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidMember(request.resource.data);
+      allow update: if isDocOwner()
+        && areImmutableFieldsUnchanged(['ownerId'])
+        && isValidMember(request.resource.data);
+    }
+
+    match /prescriptions/{rxId} {
+      allow get, list, delete: if isDocOwner();
+      allow create: if isAuthenticated()
+        && isOwnedDocId(rxId)
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidPrescription(request.resource.data)
+        && isOwnedMemberAfter(request.resource.data.memberId);
+      allow update: if isDocOwner()
+        && areImmutableFieldsUnchanged(['ownerId', 'memberId'])
+        && isValidPrescription(request.resource.data);
+    }
+
+    match /medicines/{medId} {
+      allow get, list, delete: if isDocOwner();
+      allow create: if isAuthenticated()
+        && isOwnedDocId(medId)
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidMedicine(request.resource.data)
+        && isOwnedMemberAfter(request.resource.data.memberId)
+        && (!('rxId' in request.resource.data)
+            || request.resource.data.rxId == null
+            || isOwnedRxAfter(request.resource.data.rxId));
+      allow update: if isDocOwner()
+        && areImmutableFieldsUnchanged(['ownerId', 'memberId', 'rxId'])
+        && isValidMedicine(request.resource.data);
+    }
+
+    match /pets/{petId} {
+      allow get, list, delete: if isDocOwner();
+      allow create: if isAuthenticated()
+        && isOwnedDocId(petId)
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidPet(request.resource.data);
+      allow update: if isDocOwner()
+        && areImmutableFieldsUnchanged(['ownerId'])
+        && isValidPet(request.resource.data);
+    }
+
+    match /alerts/{alertId} {
+      allow get, list, delete: if isDocOwner();
+      allow create, update: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
